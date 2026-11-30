@@ -7,14 +7,13 @@
  * this test reads the block's exports; the block's own p-frame and table outputs are read
  * from its state.
  *
- * Two checks per run, against test/assets/golden/<scenario>.json:
+ * Two checks per run, against test/assets/golden/<scenario>.json.gz:
  * - contract: the set of exported columns and each column's full spec;
  * - data: each column's sorted rows.
  *
  * Regenerate, in test/: UPDATE_GOLDEN=1 pnpm test (the root script runs turbo, which drops
- * variables turbo.json does not list), then pnpm run fmt (the golden is written unformatted,
- * and the format check runs before the tests). Regenerate only from a build whose output is
- * known to be right, and review the diff. Only a scenario's unforced run writes its golden; a
+ * variables turbo.json does not list). Goldens are gzipped JSON. Regenerate only from a build
+ * whose output is known to be right, and review the diff of the unzipped files. Only a scenario's unforced run writes its golden; a
  * run with a forced bucket count compares against it and fails when it is missing.
  */
 import { SamplesAndDataBlockPointer } from "@platforma-open/milaboratories.samples-and-data";
@@ -24,6 +23,7 @@ import type { PColumnSpec, PFrameHandle, PTableHandle } from "@platforma-sdk/mod
 import { wrapOutputs } from "@platforma-sdk/model";
 import { awaitStableState, blockTest } from "@platforma-sdk/test";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { gunzipSync, gzipSync } from "node:zlib";
 import path from "node:path";
 import { SyntheticRepertoireProfilerBlockPointer } from "this-block";
 import type { GoldenColumn, Replacements } from "./golden";
@@ -161,7 +161,7 @@ const RUNS: (Scenario & { title: string })[] = SCENARIOS.map((s) => ({ ...s, tit
 // `defaults`, and `known-nt-default`, whose jobs read those of `known-nt`, where exportNt only
 // adds nt jobs and outputs. `defaults` runs at K=256, where most buckets are empty, and
 // `known-nt` at K=64, the smallest count where the known-key buckets split on two chars. `title`
-// is display only: each run compares against `<name>.json`.
+// is display only: each run compares against `<name>.json.gz`.
 const NOT_AT_K4 = ["no-matrix", "known-nt-default"];
 for (const s of SCENARIOS.filter((x) => !NOT_AT_K4.includes(x.name)))
   RUNS.push({ ...s, aggBuckets: 4, title: `${s.name} K=4` });
@@ -194,7 +194,7 @@ blockTest.for(RUNS)(
   "golden $title: exports and frame outputs match their golden",
   { timeout: 1_800_000 },
   async (scenario, { rawPrj, ml, helpers, tmpFolder, expect }) => {
-    const EXPECTED = path.join(ASSETS, `${scenario.name}.json`);
+    const EXPECTED = path.join(ASSETS, `${scenario.name}.json.gz`);
     // A forced bucket count must reproduce the scenario's golden, so it never writes one.
     if (scenario.aggBuckets !== undefined && !existsSync(EXPECTED))
       throw new Error(`no golden at ${EXPECTED}; the unforced ${scenario.name} run writes it`);
@@ -312,11 +312,14 @@ blockTest.for(RUNS)(
     // Only an unforced run writes the golden: in update mode it rewrites it (RUNS lists the
     // unforced runs first), and otherwise it writes a missing one and fails, for review.
     if (scenario.aggBuckets === undefined && (UPDATE || !existsSync(EXPECTED))) {
-      writeFileSync(EXPECTED, `${JSON.stringify(actual, null, 1)}\n`);
+      writeFileSync(
+        EXPECTED,
+        gzipSync(Buffer.from(`${JSON.stringify(actual, null, 1)}\n`), { level: 9 }),
+      );
       if (!UPDATE) throw new Error(`no golden at ${EXPECTED}; wrote one, review and commit it`);
       return;
     }
-    const expected = JSON.parse(readFileSync(EXPECTED, "utf8")) as Golden;
+    const expected = JSON.parse(gunzipSync(readFileSync(EXPECTED)).toString("utf8")) as Golden;
     // Written to the test temp folder, which is kept when the test fails, for diffing.
     writeFileSync(
       path.join(tmpFolder, `${scenario.name}.actual.json`),
