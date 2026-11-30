@@ -709,12 +709,6 @@ knownVariantColumns := func(alphabet, withAbundance, hasUmi, ...rest) {
 				})
 			}
 		}
-		// Empty cell → NA for undetected designed entries in the combined table.
-		if naAbundance {
-			moleculeCountCol.naRegex = ""
-			readCountCol.naRegex = ""
-			sampleCountCol.naRegex = ""
-		}
 		if hasUmi {
 			cols = append(cols, moleculeCountCol)
 		}
@@ -729,7 +723,6 @@ knownDistanceColumns := func(isAa) {
 		column: "distance",
 		id: "mutations-to-known",
 		allowNA: true,
-		naRegex: "",
 		spec: {
 			name: isAa ? "pl7.app/aaMutationsToKnown" : "pl7.app/nMutationsToKnown",
 			valueType: "Int",
@@ -879,11 +872,11 @@ knownAbundanceColumns := func(hasUmi) {
 // variant's nt members' per-sample fractions. High spread flags synthesis
 // artifact / mis-assignment / contamination at the nt level.
 convergenceColumns := func() {
-	// stdDev/cv are imported from a typed Parquet (the per-sample aaConvergence
-	// target), not a TSV. An empty-string naRegex would make the XSV importer emit
-	// `when col == "" then null` against a Float64 column → "cannot compare string
-	// with numeric (f64)". The values are never null (repertoire-pipeline fillNulls
-	// stdDev to 0.0 and computes cv), so no NA handling is needed.
+	// stdDev/cv are imported from a typed Parquet (the concatenated per-sample
+	// aaConvergence tables), not a TSV. An empty-string naRegex would make the XSV
+	// importer emit `when col == "" then null` against a Float64 column → "cannot
+	// compare string with numeric (f64)". The values are never null (downstream
+	// fills a null stdDev with 0.0 and computes cv), so no NA handling is needed.
 	return [{
 		column: "stdDev",
 		id: "aa-fraction-stddev",

@@ -729,8 +729,8 @@ ACGTACGT..."
     >
       <template #tooltip>
         Memory for the steps that merge all samples into the final variant tables, used only on an
-        older backend that cannot size these steps from their input. There they get 16 GB, and this
-        value raises it. Leave empty otherwise.
+        older backend that cannot size these steps from their input. There most are sized from the
+        sample count, at least 16 GB, and this value sets the least they get. Leave empty otherwise.
       </template>
     </PlNumberField>
   </PlAccordionSection>

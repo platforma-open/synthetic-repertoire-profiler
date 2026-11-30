@@ -11,18 +11,17 @@ exec := import("@platforma-sdk/workflow-tengo:exec")
 assets := import("@platforma-sdk/workflow-tengo:assets")
 pt := import("@platforma-sdk/workflow-tengo:pt")
 pcolumn := import("@platforma-sdk/workflow-tengo:pframes.pcolumn")
+smart := import("@platforma-sdk/workflow-tengo:smart")
+units := import("@platforma-sdk/workflow-tengo:units")
 resources := import(":resources")
-smChunks := import(":state-matrix-chunks")
+variantLabel := import(":variant-label")
 
 times := import("times")
 
-// The state matrix leaves this template already split by position: one File-valued
-// output per level per chunk key. See state-matrix-chunks.
-outputNames := ["analyzeLogStream", "variantsTsv", "aaVariantsTsv", "regionAnnotationTsv", "qcJson", "reports", "paramsJson", "ntAbundance", "aaAbundance", "knownNtAbundance", "knownAaAbundance", "aaConvergence", "knownDesignedNt", "knownDesignedAa", "qcRow", "ntMutationHistogram", "aaMutationHistogram", "aaStateComposition", "ntStateComposition", "aaParentResiduesTsv", "ntParentResiduesTsv", "parentsTsv"]
-for chunkKey in smChunks.keys() {
-	outputNames = append(outputNames, smChunks.outputName("aa", chunkKey))
-	outputNames = append(outputNames, smChunks.outputName("nt", chunkKey))
-}
+// The state matrix leaves this template as a Parquet of [variantKey, parentId, position,
+// state], all String, restricted to the kept variants, one File per level, next to the
+// residue composition built from it; a null resource for a level that is off.
+outputNames := ["analyzeLogStream", "regionAnnotationTsv", "qcJson", "reports", "paramsJson", "ntAbundance", "aaAbundance", "knownNtAbundance", "knownAaAbundance", "aaConvergence", "knownDesignedNt", "knownDesignedAa", "qcRow", "ntMutationHistogram", "aaMutationHistogram", "aaStateComposition", "ntStateComposition", "aaParentResiduesTsv", "ntParentResiduesTsv", "parentsTsv", "aaStateMatrix", "ntStateMatrix", "ntKeys", "ntWide", "aaKeys", "aaWide", "ntKnownKeys", "aaKnownKeys"]
 self.defineOutputs(outputNames)
 
 // Progress marker prefix — mitool emits `[==PROGRESS==]<stage>: <pct>% ETA: …`
@@ -41,13 +40,10 @@ self.body(func(inputs) {
 	// Stamped onto the per-sample QC row so the cross-sample merge can concat.
 	sampleId := inputs.sampleId
 	params := inputs.params
-	fileExtension := params.fileExtension
-	pattern := params.pattern
-	parts := params.patternParts
 	umi := params.umi
 	hasUmi := !is_undefined(umi)
-	// Opt-in nt export: main gates the nt column exports. Defensive default when the
-	// param is absent (removeUndefs).
+	// Opt-in nt export: the nt wide table is built only with it; main gates the nt column
+	// exports. Absent (removeUndefs) means off.
 	exportNt := !is_undefined(params.exportNt) && params.exportNt
 	// The nt state matrix is its own opt-in, independent of exportNt: it is the most
 	// expensive output, so the nt tables and the nt matrix are chosen separately.
@@ -59,7 +55,7 @@ self.body(func(inputs) {
 	// known-overlay / QC computations below read the FULL variant set regardless.
 	exportOnlyKnown := !is_undefined(params.exportOnlyKnown) && params.exportOnlyKnown
 	// Dense matrix — variants x parentLength. aa level only; the nt one is above.
-	// Absent means the pre-flag behaviour.
+	// Absent means on.
 	exportStateMatrix := is_undefined(params.exportStateMatrix) || params.exportStateMatrix
 	parentFastaStr := params.parentFastaStr
 	parentFile := params.parentFile
@@ -94,9 +90,6 @@ self.body(func(inputs) {
 	minVariantQuality := params.minVariantQuality
 	// Read-coverage gate (undefined = mitool default, which is OFF).
 	minVariantReads := params.minVariantReads
-	minReadsPerConsensus := params.minReadsPerConsensus
-	minUmiQuality := params.minUmiQuality
-	limitInput := params.limitInput
 	// Drop variants that are frame-shifted or carry a stop codon. Defensive default
 	// when the param is absent (removeUndefs).
 	filterNonProductive := !is_undefined(params.filterNonProductive) && params.filterNonProductive
@@ -206,10 +199,10 @@ self.body(func(inputs) {
 		analyzeBuilder = analyzeBuilder.addFile("parents.regions.json", parentRegionsFile)
 	}
 	if !is_undefined(knownNtFile) {
-		analyzeBuilder = analyzeBuilder.addFile("known_nt.tsv", knownNtFile)
+		analyzeBuilder = analyzeBuilder.addFile("known_nt.tsv", knownNtFile, { tag: resources.KNOWN_NT_TAG })
 	}
 	if !is_undefined(knownAaFile) {
-		analyzeBuilder = analyzeBuilder.addFile("known_aa.tsv", knownAaFile)
+		analyzeBuilder = analyzeBuilder.addFile("known_aa.tsv", knownAaFile, { tag: resources.KNOWN_AA_TAG })
 	}
 
 	analyzeBuilder = analyzeBuilder.
@@ -280,7 +273,7 @@ self.body(func(inputs) {
 	variantsFile := analyzeCmd.getFile("out.variants.tsv")
 	aaVariantsFile := analyzeCmd.getFile("out.aa-variants.tsv")
 	if filterNonProductive {
-		prodWf := pt.workflow()
+		prodWf := pt.workflow().name("ptabler productive filter")
 		prodAa := prodWf.frame({
 			file: aaVariantsFile,
 			xsvType: "tsv"
@@ -309,11 +302,20 @@ self.body(func(inputs) {
 	// --- Per-sample tables (ptabler) --------------------------------------
 	// One pt workflow produces the nt/aa per-sample abundance (keyed by mitool's
 	// content-hash variantKey / aaVariantKey) and the per-sample QC row.
-	// Left unsized on purpose: pt sizes CPU/RAM from input volume when neither is
-	// set. Under exportOnlyKnown this workflow also joins the per-sample state
-	// matrices (one row per variant per position), so a fixed budget under-sizes it
-	// on large repertoires. See aggregate-sizing.
-	ptWf := pt.workflow()
+	// Sized from input volume at slope 3, not pt's 10: the peak was 0.9 x input
+	// on a sample of 4M variants.
+	ptWf := pt.workflow().name("ptabler sample tables").memSlope(3)
+
+	// Schema for the key columns of an inferred TSV read. Inference reads an all-digit or
+	// digits-e-digits hex key as a number, which drops its text and gives the column a
+	// different type from the other samples'.
+	keysAsText := func(...cols) {
+		schema := []
+		for c in cols {
+			schema = append(schema, { column: c, type: "String" })
+		}
+		return schema
+	}
 
 	// Abundance. variants.tsv is already ~one row per variantKey; group
 	// defensively to fold the rare same-sequence/two-parent duplicate, and sum nt
@@ -322,16 +324,7 @@ self.body(func(inputs) {
 	vAbund := ptWf.frame({
 		file: variantsFile,
 		xsvType: "tsv"
-	}, { id: "variantsAbund" })
-
-	// Content-hash + non-empty helpers, reused by the export-only-matched filter
-	// here and the known-level abundance / convergence computations below.
-	b6SeqHash := func(col) {
-		return pt.col(col).hash("sha256", "base64_alphanumeric", 120)
-	}
-	b6NonEmpty := func(col) {
-		return pt.col(col).cast("String").fillNull("").strLenChars().gt(pt.lit(0))
-	}
+	}, { id: "variantsAbund", schema: keysAsText("variantKey", "aaVariantKey") })
 
 	// Export-only-matched: the abundance parquets feed the exported variant
 	// repertoire (per-sample abundance columns + the cross-sample properties
@@ -339,14 +332,14 @@ self.body(func(inputs) {
 	// assignStatus == ASSIGNED (empty when no nt known set, so the level has no
 	// match signal), aa keeps variants whose aaVariantKey carries a knownAaKey.
 	// readCount/readFraction are unchanged (fraction stays relative to ALL reads);
-	// unmatched rows are simply dropped. Matched aa keys are reused below for the
-	// state matrix filter.
+	// unmatched rows are simply dropped. The state matrix workflow below filters on
+	// the same aa keys, computed again in that workflow.
 	hasNtKnown := !is_undefined(knownNtFile)
 	matchedAaKeys := ptWf.frame({
 		file: aaVariantsFile,
 		xsvType: "tsv"
-	}, { id: "matchedAaKeys" }).
-		filter(b6NonEmpty("knownAaKey")).
+	}, { id: "matchedAaKeys", schema: keysAsText("aaVariantKey", "knownAaKey") }).
+		filter(variantLabel.nonEmpty("knownAaKey")).
 		groupBy("aaVariantKey").agg(pt.col("aaVariantKey").count().alias("_n")).
 		select(pt.col("aaVariantKey"))
 
@@ -439,7 +432,7 @@ self.body(func(inputs) {
 		sort(["variantKey"]).
 		save("ntAbundance.parquet")
 
-	aaAbundSrc := vAbundF.filter(b6NonEmpty("aaVariantKey"))
+	aaAbundSrc := vAbundF.filter(variantLabel.nonEmpty("aaVariantKey"))
 	if exportOnlyKnown {
 		aaAbundSrc = aaAbundSrc.join(matchedAaKeys, { how: "inner", on: ["aaVariantKey"] })
 	}
@@ -461,13 +454,12 @@ self.body(func(inputs) {
 	// --- known-level abundance + synonymous spread (per sample) -------------
 	// Always emitted (empty when nothing is assigned); main exposes them only
 	// when a known set was supplied. knownVariantKey = hash(matched sequence).
-	// (b6SeqHash / b6NonEmpty are defined above, reused by the export filter.)
 
 	// nt known × this sample: reads summed over assigned nt variants per known nt seq.
 	withKnownMoleculeFraction(
 		vAbundF.
 			filter(pt.col("assignStatus").cast("String").eq("ASSIGNED")).
-			withColumns(b6SeqHash("ntSequence").alias("knownKey")).
+			withColumns(variantLabel.seqHash("ntSequence").alias("knownKey")).
 			groupBy("knownKey").agg(knownAbundAggs()...)
 	).sort(["knownKey"]).save("knownNtAbundance.parquet")
 
@@ -476,15 +468,15 @@ self.body(func(inputs) {
 	aaForKnown := ptWf.frame({
 		file: aaVariantsFile,
 		xsvType: "tsv"
-	}, { id: "aaForKnown" })
+	}, { id: "aaForKnown", schema: keysAsText("aaVariantKey", "knownAaKey") })
 	aaKnownSeq := aaForKnown.
-		filter(b6NonEmpty("knownAaKey")).
+		filter(variantLabel.nonEmpty("knownAaKey")).
 		groupBy("aaVariantKey").agg(pt.col("aaSequence").first().alias("aaSequence"))
 	withKnownMoleculeFraction(
 		vAbundF.
-			filter(b6NonEmpty("aaVariantKey")).
+			filter(variantLabel.nonEmpty("aaVariantKey")).
 			join(aaKnownSeq, { how: "inner", on: ["aaVariantKey"] }).
-			withColumns(b6SeqHash("aaSequence").alias("knownKey")).
+			withColumns(variantLabel.seqHash("aaSequence").alias("knownKey")).
 			groupBy("knownKey").agg(knownAbundAggs()...)
 	).sort(["knownKey"]).save("knownAaAbundance.parquet")
 
@@ -496,15 +488,15 @@ self.body(func(inputs) {
 	if !is_undefined(knownNtFile) {
 		// This sample's designed members: each designed nt → its aa group, re-keyed
 		// with the block hash so it joins the rest of the known overlay.
-		convNt := ptWf.frame({ file: analyzeCmd.getFile("out.known-nt.tsv"), xsvType: "tsv" }, { id: "convNt" }).
+		convNt := ptWf.frame({ file: analyzeCmd.getFile("out.known-nt.tsv"), xsvType: "tsv" }, { id: "convNt", schema: keysAsText("knownAaKey") }).
 			select(pt.col("ntSequence"), pt.col("knownAaKey"))
-		convAa := ptWf.frame({ file: analyzeCmd.getFile("out.known-aa.tsv"), xsvType: "tsv" }, { id: "convAa" }).
+		convAa := ptWf.frame({ file: analyzeCmd.getFile("out.known-aa.tsv"), xsvType: "tsv" }, { id: "convAa", schema: keysAsText("knownAaId") }).
 			select(pt.col("knownAaId").alias("knownAaKey"), pt.col("aaSequence"))
 		convMembers := convNt.
 			join(convAa, { how: "inner", on: ["knownAaKey"] }).
 			withColumns(
-				b6SeqHash("ntSequence").alias("knownKeyNt"),
-				b6SeqHash("aaSequence").alias("knownKeyAa")
+				variantLabel.seqHash("ntSequence").alias("knownKeyNt"),
+				variantLabel.seqHash("aaSequence").alias("knownKeyAa")
 			).
 			groupBy("knownKeyAa", "knownKeyNt").
 			agg(pt.col("knownKeyAa").count().alias("_n")).
@@ -512,7 +504,7 @@ self.body(func(inputs) {
 		// This sample's per-known-nt fraction (assigned only; unobserved → 0 via the join).
 		convFrac := vAbund.
 			filter(pt.col("assignStatus").cast("String").eq("ASSIGNED")).
-			withColumns(b6SeqHash("ntSequence").alias("knownKeyNt")).
+			withColumns(variantLabel.seqHash("ntSequence").alias("knownKeyNt")).
 			groupBy("knownKeyNt").
 			agg(pt.col("readFraction").cast("Double").sum().alias("memberFrac"))
 		convMembers.
@@ -535,7 +527,7 @@ self.body(func(inputs) {
 			sort(["knownKey"]).save("aaConvergence.parquet")
 	} else {
 		vAbund.filter(pt.lit(false)).select(
-			b6SeqHash("ntSequence").alias("knownKey"),
+			variantLabel.seqHash("ntSequence").alias("knownKey"),
 			pt.col("readFraction").cast("Double").alias("stdDev"),
 			pt.col("readFraction").cast("Double").alias("cv")
 		).save("aaConvergence.parquet")
@@ -583,21 +575,19 @@ self.body(func(inputs) {
 	vdf := ptWf.frame({
 		file: analyzeCmd.getFile("out.variants.tsv"),
 		xsvType: "tsv"
-	}, { id: "variantsRaw" })
+	}, { id: "variantsRaw", schema: keysAsText("variantKey", "aaVariantKey") })
 	adf := ptWf.frame({
 		file: analyzeCmd.getFile("out.aa-variants.tsv"),
 		xsvType: "tsv"
-	}, { id: "aaVariantsRaw" })
+	}, { id: "aaVariantsRaw", schema: keysAsText("aaVariantKey") })
 
 	fs := pt.col("frameShift").cast("String").strToUpper().eq("TRUE")
 	// Stop codon: an in-frame nt variant whose aa translation carries a `*`. Frame-
 	// shifted variants have no aa key, so the two counters never overlap.
 	stopAaKeys := adf.
 		filter(pt.col("aaSequence").cast("String").strContains("*", { literal: true })).
-		select(pt.col("aaVariantKey").cast("String").alias("aaVariantKey"), pt.lit(1).alias("_stop"))
-	vdf = vdf.
-		withColumns(pt.col("aaVariantKey").cast("String").alias("aaVariantKey")).
-		join(stopAaKeys, { how: "left", on: ["aaVariantKey"] })
+		select(pt.col("aaVariantKey"), pt.lit(1).alias("_stop"))
+	vdf = vdf.join(stopAaKeys, { how: "left", on: ["aaVariantKey"] })
 	hasStop := pt.col("_stop").fillNull(pt.lit(0)).eq(pt.lit(1))
 	isAssigned := pt.col("assignStatus").cast("String").eq("ASSIGNED")
 	isUnassigned := pt.col("assignStatus").cast("String").eq("UNASSIGNED")
@@ -687,7 +677,7 @@ self.body(func(inputs) {
 	}
 	histogram(
 		vAbund.
-			filter(b6NonEmpty("aaVariantKey")).
+			filter(variantLabel.nonEmpty("aaVariantKey")).
 			groupBy("aaVariantKey").agg(aaMembers...).
 			join(aaMutations, { how: "inner", on: ["aaVariantKey"] }),
 		"aaVariantKey"
@@ -743,10 +733,9 @@ self.body(func(inputs) {
 	//    taking its reads with it. Without these columns a run that drops two thirds of its
 	//    reads here looks identical to one that drops none — every other QC number is
 	//    computed over the variants that survived.
-	//  - the aa mutation-load gate, at call-mutations: same shape. It used to leave its
-	//    variants in the table under an `aaMutationsExceeded` flag, which the QC row counted.
-	//    They are dropped now, so counting the flag would report zero on every run. mitool
-	//    carries the counts in its call-mutations report instead.
+	//  - the aa mutation-load gate, at call-mutations: same shape. The gate drops its variants
+	//    (dropAaMutationsExceeded), so the variants TSV holds none of them to count; mitool
+	//    carries the counts in its call-mutations report.
 	//
 	// An unfired reason leaves the cell empty, which reads as null. Each fraction needs a
 	// PRE-gate denominator; the QC row's own totalReads is post-gate and would put both over 1.
@@ -800,51 +789,105 @@ self.body(func(inputs) {
 		withColumns(qcCols...).
 		save("qcRow.parquet")
 
-	// --- Per-sample state-matrix chunking (its own pt workflow) -------------
-	// Separate from the table workflow above: the matrix is dense — one row per
-	// variant per parent position — so on a large repertoire it dwarfs every other
-	// table and would size the whole process. Its own workflow also lets it be
-	// skipped outright. Chunks slice the position axis so the cross-sample dedup
-	// runs as that many independent jobs. See state-matrix-chunks.
-	smWf := pt.workflow()
+	// --- Variant metadata for the cross-sample aggregate ----------------------
+	// Two files per level: the keys every aggregate step groups on, and the wide columns,
+	// which are the same in every sample a variant appears in. They are separate files so
+	// the wide one has a single reader in the aggregate. The nt wide file is read only by
+	// the nt jobs, which run only with exportNt. inferSchema:false -> every column String,
+	// so an empty and a populated sample share one schema.
+	aaRegionCols := is_undefined(params.aaRegionCols) ? [] : params.aaRegionCols
+	ntMetaDf := ptWf.frame({
+		file: variantsFile,
+		xsvType: "tsv"
+	}, { id: "variantsMeta", inferSchema: false })
+	aaMetaDf := ptWf.frame({
+		file: aaVariantsFile,
+		xsvType: "tsv"
+	}, { id: "aaVariantsMeta", inferSchema: false })
+	// One row per aa key (an aa key can repeat across parents); "true" > "false", so max
+	// is "true" when any row has a stop.
+	aaStop := aaMetaDf.select(
+		pt.col("aaVariantKey"),
+		pt.when(pt.col("aaSequence").strContains("*", { literal: true })).
+			then(pt.lit("true")).otherwise(pt.lit("false")).alias("aaHasStop")
+	).groupBy("aaVariantKey").agg(pt.col("aaHasStop").max().alias("aaHasStop"))
+	// aaHasStop "" = unknown: empty aa key, or aa key absent from this sample's aa table.
+	ntMetaDf.select(
+		pt.col("variantKey"),
+		pt.col("parentId"),
+		pt.col("aaVariantKey"),
+		pt.col("frameShift"),
+		pt.col("assignStatus")
+	).
+		join(aaStop, { how: "left", on: ["aaVariantKey"] }).
+		withColumns(
+			pt.when(pt.col("aaVariantKey").fillNull("").eq(pt.lit(""))).then(pt.lit("")).
+				otherwise(pt.col("aaHasStop").fillNull("")).alias("aaHasStop")
+		).
+		select(
+			pt.col("variantKey"),
+			pt.col("parentId"),
+			pt.col("aaVariantKey"),
+			pt.col("frameShift"),
+			pt.col("assignStatus"),
+			pt.col("aaHasStop")
+		).save("ntKeys.parquet")
+	if exportNt {
+		ntRegionCols := is_undefined(params.ntRegionCols) ? [] : params.ntRegionCols
+		ntWideSelect := [pt.col("variantKey"), pt.col("ntSequence"), pt.col("mutations"), pt.col("mutationCount")]
+		for rn in ntRegionCols {
+			ntWideSelect = append(ntWideSelect, pt.col("nSeq" + rn))
+		}
+		ntMetaDf.select(ntWideSelect...).save("ntWide.parquet")
+	}
 
+	aaMetaDf.select(
+		pt.col("aaVariantKey"),
+		pt.col("parentId"),
+		pt.col("knownAaKey")
+	).save("aaKeys.parquet")
+	aaWideSelect := [pt.col("aaVariantKey"), pt.col("aaSequence"), pt.col("mutations"), pt.col("mutationCount")]
+	for rn in aaRegionCols {
+		aaWideSelect = append(aaWideSelect, pt.col("aaSeq" + rn))
+	}
+	aaMetaDf.select(aaWideSelect...).save("aaWide.parquet")
+
+	// Known-set rows for the cross-sample known aggregate: the variants that are assigned or
+	// carry a distance to the known set, without their sequence. knownKey is the hash of the
+	// sequence on a matched row, as in the known abundance tables above, and "" elsewhere.
+	ntAssigned := pt.col("assignStatus").cast("String").eq("ASSIGNED")
+	ntMetaDf.
+		filter(ntAssigned.or(variantLabel.nonEmpty("nMutationsToKnown"))).
+		select(
+			pt.col("variantKey"),
+			pt.col("assignStatus"),
+			pt.col("knownNtKey"),
+			pt.col("nMutationsToKnown"),
+			pt.when(ntAssigned).then(variantLabel.seqHash("ntSequence")).otherwise(pt.lit("")).alias("knownKey")
+		).save("ntKnownKeys.parquet")
+	aaMetaDf.
+		filter(variantLabel.nonEmpty("knownAaKey").or(variantLabel.nonEmpty("aaMutationsToKnown"))).
+		select(
+			pt.col("aaVariantKey"),
+			pt.col("knownAaKey"),
+			pt.col("aaMutationsToKnown"),
+			pt.when(variantLabel.nonEmpty("knownAaKey")).then(variantLabel.seqHash("aaSequence")).otherwise(pt.lit("")).alias("knownKey")
+		).save("aaKnownKeys.parquet")
+
+	// --- Per-sample residue composition (its own pt workflow) ----------------
+	// Separate from the table workflow above: it reads the matrix, which is dense — one
+	// row per variant per parent position — so on a large repertoire it dwarfs every
+	// other table and would size the whole process. It does not run when both levels
+	// are off. The 8 GiB floor covers a backend without blob sizes: a 4M-variant sample
+	// needs 4 GiB.
+	smWf := pt.workflow().name("ptabler sample state matrix").memFloor(8 * units.GiB)
+
+	// The matrix columns, saved for the cross-sample dedup. The saved matrix shares the matrix
+	// scan with the composition, so the TSV is read once. The dedup joins it with owners drawn
+	// from the abundance tables, whose variants are a subset of the kept variants here, so it
+	// keeps the same rows as the unfiltered matrix.
 	smCols := func(f) {
 		return f.select(pt.col("variantKey"), pt.col("parentId"), pt.col("position"), pt.col("state"))
-	}
-
-	// Every chunk output must exist whether or not a matrix ran, so the skipped ones
-	// get a 0-row frame. It is built from the tiny parents table, never from the
-	// matrix: a pt frame stages its file into the workdir, so sourcing the
-	// placeholders from the matrix would copy it even when nothing reads it. Built on
-	// demand, so a run that needs no placeholder does not stage anything extra.
-	emptySm := undefined
-	emptySmFrame := func() {
-		if is_undefined(emptySm) {
-			emptySm = smWf.frame({
-				file: analyzeCmd.getFile("out.parents.tsv"),
-				xsvType: "tsv"
-			}, { id: "smEmpty" }).filter(pt.lit(false)).select(
-				pt.col("parentId").cast("String").alias("variantKey"),
-				pt.col("parentId").cast("String").alias("parentId"),
-				pt.col("parentId").cast("String").alias("position"),
-				pt.col("parentId").cast("String").alias("state")
-			)
-		}
-		return emptySm
-	}
-
-	// The chunk key is materialized once, then each sink selects its own value.
-	// `filter` is non-mutating, so every sink reads the same projected frame.
-	chunkStateMatrix := func(df, prefix) {
-		projected := smCols(df).withColumns(
-			smChunks.chunkKeyExpr("position").alias("__chunk")
-		)
-		chunkKeys := smChunks.keys()
-		for idx, key in chunkKeys {
-			projected.filter(smChunks.keyPredicates("__chunk", idx)...).
-				withoutColumns("__chunk").
-				save(smChunks.fileName(prefix, key), { xsvType: "tsv" })
-		}
 	}
 
 	// Per-sample residue composition: [parentId, position, state] -> readCount,
@@ -865,18 +908,9 @@ self.body(func(inputs) {
 			aggs = append(aggs, pt.col("moleculeCount").cast("Long").sum().alias("variantMolecules"))
 		}
 		return smCounts.
-			filter(b6NonEmpty(keyCol)).
+			filter(variantLabel.nonEmpty(keyCol)).
 			groupBy(keyCol).agg(aggs...).
 			withColumns(pt.col(keyCol).alias("variantKey"))
-	}
-	// Typed 0-row counts for a skipped matrix, so the placeholder output keeps the
-	// real column types without staging variants.tsv.
-	emptyCounts := func() {
-		cols := [pt.col("variantKey"), pt.lit(0).cast("Long").alias("variantReads")]
-		if hasUmi {
-			cols = append(cols, pt.lit(0).cast("Long").alias("variantMolecules"))
-		}
-		return emptySmFrame().select(cols...)
 	}
 	saveComposition := func(smDf, counts, fileName) {
 		cellAggs := [pt.col("variantReads").sum().alias("readCount")]
@@ -917,20 +951,17 @@ self.body(func(inputs) {
 			smKeptAa := smWf.frame({
 				file: aaVariantsFile,
 				xsvType: "tsv"
-			}, { id: "smKeptAa" })
+			}, { id: "smKeptAa", schema: keysAsText("aaVariantKey", "knownAaKey") })
 			if exportOnlyKnown {
-				smKeptAa = smKeptAa.filter(b6NonEmpty("knownAaKey"))
+				smKeptAa = smKeptAa.filter(variantLabel.nonEmpty("knownAaKey"))
 			}
 			smKeptAa = smKeptAa.
 				groupBy("aaVariantKey").agg(pt.col("aaVariantKey").count().alias("_n")).
 				select(pt.col("aaVariantKey").alias("variantKey"))
 			aaSmDf = aaSmDf.join(smKeptAa, { how: "inner", on: ["variantKey"] })
 		}
-		chunkStateMatrix(aaSmDf, "aa")
+		smCols(aaSmDf).save("aaStateMatrix.parquet")
 		saveComposition(aaSmDf, countsFor("aaVariantKey"), "aaStateComposition.parquet")
-	} else {
-		chunkStateMatrix(emptySmFrame(), "aa")
-		saveComposition(emptySmFrame(), emptyCounts(), "aaStateComposition.parquet")
 	}
 
 	// nt: its own flag, so the aa matrix and the nt tables do not decide it.
@@ -939,30 +970,30 @@ self.body(func(inputs) {
 			file: analyzeCmd.getFile("out.nt-state-matrix.tsv"),
 			xsvType: "tsv"
 		}, { id: "ntSm", inferSchema: false })
-		if exportOnlyKnown || filterNonProductive {
-			ntKeptKeys := emptySmFrame().select(pt.col("variantKey"))
-			if !exportOnlyKnown || hasNtKnown {
-				ntKeptKeys = smWf.frame({
-					file: variantsFile,
-					xsvType: "tsv"
-				}, { id: "smNtVars" })
-				if exportOnlyKnown {
-					ntKeptKeys = ntKeptKeys.filter(pt.col("assignStatus").cast("String").eq("ASSIGNED"))
-				}
-				ntKeptKeys = ntKeptKeys.
-					groupBy("variantKey").agg(pt.col("variantKey").count().alias("_n")).
-					select(pt.col("variantKey"))
+		if exportOnlyKnown && !hasNtKnown {
+			// No nt match signal: the level exports empty.
+			ntSmDf = ntSmDf.filter(pt.lit(false))
+		} else if exportOnlyKnown || filterNonProductive {
+			ntKeptKeys := smWf.frame({
+				file: variantsFile,
+				xsvType: "tsv"
+			}, { id: "smNtVars", schema: keysAsText("variantKey") })
+			if exportOnlyKnown {
+				ntKeptKeys = ntKeptKeys.filter(pt.col("assignStatus").cast("String").eq("ASSIGNED"))
 			}
+			ntKeptKeys = ntKeptKeys.
+				groupBy("variantKey").agg(pt.col("variantKey").count().alias("_n")).
+				select(pt.col("variantKey"))
 			ntSmDf = ntSmDf.join(ntKeptKeys, { how: "inner", on: ["variantKey"] })
 		}
-		chunkStateMatrix(ntSmDf, "nt")
+		smCols(ntSmDf).save("ntStateMatrix.parquet")
 		saveComposition(ntSmDf, countsFor("variantKey"), "ntStateComposition.parquet")
-	} else {
-		chunkStateMatrix(emptySmFrame(), "nt")
-		saveComposition(emptySmFrame(), emptyCounts(), "ntStateComposition.parquet")
 	}
 
-	smResult := smWf.run()
+	smResult := undefined
+	if exportStateMatrix || exportNtStateMatrix {
+		smResult = smWf.run()
+	}
 
 	ptResult := ptWf.run()
 
@@ -972,10 +1003,11 @@ self.body(func(inputs) {
 	result := {
 		// The caller assembles the per-step log map; this is just the analyze half.
 		analyzeLogStream: analyzeCmd.getStdoutStream(),
-		// Filtered when filterNonProductive is on, so every cross-sample aggregate
-		// (properties, linkers, known overlay) sees the same variants as the tables.
-		variantsTsv: variantsFile,
-		aaVariantsTsv: aaVariantsFile,
+		ntKeys: ptResult.getFile("ntKeys.parquet"),
+		aaKeys: ptResult.getFile("aaKeys.parquet"),
+		aaWide: ptResult.getFile("aaWide.parquet"),
+		ntKnownKeys: ptResult.getFile("ntKnownKeys.parquet"),
+		aaKnownKeys: ptResult.getFile("aaKnownKeys.parquet"),
 		regionAnnotationTsv: emitRegionAnnotation ? analyzeCmd.getFile("out.region-annotation.tsv") : ptResult.getFile("emptyRegionAnnotation.tsv"),
 		qcJson: analyzeCmd.getFile("out.qc.json"),
 		reports: reportsMap.build(),
@@ -997,18 +1029,17 @@ self.body(func(inputs) {
 		ntParentResiduesTsv: exportNtStateMatrix ? analyzeCmd.getFile("out.nt-parent-residues.tsv") : ptResult.getFile("emptyNtParentResidues.tsv"),
 		parentsTsv: analyzeCmd.getFile("out.parents.tsv"),
 		qcRow: ptResult.getFile("qcRow.parquet"),
-		// No sampleId column — processColumn supplies the sample key from the partition.
+		// No sampleId column: the cross-sample concat stamps it from the sample key.
 		ntMutationHistogram: ptResult.getFile("ntMutationHistogram.parquet"),
-		aaMutationHistogram: ptResult.getFile("aaMutationHistogram.parquet"),
-		aaStateComposition: smResult.getFile("aaStateComposition.parquet"),
-		ntStateComposition: smResult.getFile("ntStateComposition.parquet")
+		aaMutationHistogram: ptResult.getFile("aaMutationHistogram.parquet")
 	}
 
-	// One File output per level per chunk key, so each dedup job gets its own slice.
-	for chunkKey in smChunks.keys() {
-		result[smChunks.outputName("aa", chunkKey)] = smResult.getFile(smChunks.fileName("aa", chunkKey))
-		result[smChunks.outputName("nt", chunkKey)] = smResult.getFile(smChunks.fileName("nt", chunkKey))
-	}
+	result.ntWide = exportNt ? ptResult.getFile("ntWide.parquet") : smart.createNullResource()
+	result.aaStateMatrix = exportStateMatrix ? smResult.getFile("aaStateMatrix.parquet") : smart.createNullResource()
+	result.ntStateMatrix = exportNtStateMatrix ? smResult.getFile("ntStateMatrix.parquet") : smart.createNullResource()
+	// No sampleId column: the cross-sample concat stamps it from the sample key.
+	result.aaStateComposition = exportStateMatrix ? smResult.getFile("aaStateComposition.parquet") : smart.createNullResource()
+	result.ntStateComposition = exportNtStateMatrix ? smResult.getFile("ntStateComposition.parquet") : smart.createNullResource()
 
 	return result
 })

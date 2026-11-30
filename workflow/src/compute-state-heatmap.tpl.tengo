@@ -1,10 +1,10 @@
 // Per-position residue composition precalc, pooled over every sample (ephemeral).
-// Level-neutral: used for both the aa and the nt level.
+// Level-neutral: used for both the aa and the nt level; `level` names the job.
 //
 // Reads the per-sample composition files that each sample's job already wrote
 // ([parentId, position, state] -> readCount, …) and sums them over samples:
 //
-//   stateHeatmap.tsv   [parentId, position, state] -> readCount, frequency
+//   stateHeatmap.parquet   [parentId, position, state] -> readCount, frequency
 //                       (+ moleculeCount, moleculeFrequency on a UMI run)
 //
 // `frequency` is recomputed from the summed counts over the (parentId, position)
@@ -15,7 +15,6 @@
 // aggregate-parent-tables.
 
 self := import("@platforma-sdk/workflow-tengo:tpl")
-ll := import("@platforma-sdk/workflow-tengo:ll")
 maps := import("@platforma-sdk/workflow-tengo:maps")
 pt := import("@platforma-sdk/workflow-tengo:pt")
 aggSizing := import(":aggregate-sizing")
@@ -26,7 +25,12 @@ self.awaitState("InputsLocked")
 self.awaitState("compositionData", "ResourceReady")
 
 self.body(func(inputs) {
-	wf := aggSizing.apply(pt.workflow(), inputs.aggMemGB)
+	// One entry per sample.
+	rmMap := inputs.compositionData.inputs()
+	// Sized by sample count (heatmap step) or by input, whichever is larger: the job holds
+	// every per-sample composition row, so a library of many parents outgrows the sample rule.
+	// The largest measured need is 37.8 bytes per input byte (1,000 parents).
+	wf := aggSizing.applyStepOrInput(pt.workflow().name("ptabler state heatmap " + inputs.level), "heatmap", len(rmMap), inputs.aggMemGB, 80)
 
 	hasUmi := !is_undefined(inputs.hasUmi) && inputs.hasUmi
 
@@ -40,16 +44,9 @@ self.body(func(inputs) {
 	if hasUmi {
 		perSampleSelect = append(perSampleSelect, pt.col("moleculeCount").cast("Long"))
 	}
-	frames := []
-	rmMap := inputs.compositionData.inputs()
-	for sKey in maps.getKeys(rmMap) {
-		frames = append(frames, wf.frame({
-			file: rmMap[sKey],
-			xsvType: "parquet"
-		}, { id: "comp_" + string(len(frames)) }).select(perSampleSelect...))
-	}
-	ll.assert(len(frames) > 0, "no per-sample composition frames")
-	perSample := len(frames) == 1 ? frames[0] : pt.concat(frames)
+	perSample := aggSizing.readConcat(wf, maps.getValues(rmMap), "comp", func(f, i) {
+		return f.select(perSampleSelect...)
+	})
 
 	cellAggs := [pt.col("readCount").sum().alias("readCount")]
 	if hasUmi {
@@ -70,11 +67,11 @@ self.body(func(inputs) {
 	if hasUmi {
 		freqCols = append(freqCols, freqOf("moleculeCount", "moleculeFrequency"))
 	}
-	cells.withColumns(freqCols...).save("stateHeatmap.tsv", { xsvType: "tsv" })
+	cells.withColumns(freqCols...).save("stateHeatmap.parquet")
 
 	result := wf.run()
 
 	return {
-		stateHeatmap: result.getFile("stateHeatmap.tsv")
+		stateHeatmap: result.getFile("stateHeatmap.parquet")
 	}
 })

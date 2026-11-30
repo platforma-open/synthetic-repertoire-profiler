@@ -1,61 +1,291 @@
-// Memory of the cross-sample ptabler steps: the variant, linker and known-set aggregates, the
-// state-matrix dedup and merge, the composition heat map, and the variant-keyed imports.
+// Memory of the cross-sample ptabler steps: the variant and known-set aggregates, the
+// per-sample table concats, the state-matrix dedup, the composition heat maps, and the
+// cross-sample imports. Also the Parquet read and concat helpers of those steps (readConcat,
+// concatFiles).
 //
-// On a backend that reports blob sizes, each step keeps pt's input-size rule, 4 GiB + 10 x
-// input, with no upper limit, and a floor of FLOOR_GIB. The "Memory for aggregation" setting
-// does not apply there: the grant already covers the measured need, so a user number could
-// only shrink how many steps the queue admits at once.
+// Sample-count rule (stepRequestBytes): the steps in STEP_NEED. Each requests max(FLOOR_GIB,
+// 2 x need, the setting on a backend without blob sizes), need = baseGiB + perSampleMiB x
+// samples. The imports (importOpts) stream their input, so input bytes do not track their need.
+// The heat map also grows with its input: with blob sizes it requests at least 4 GiB + the
+// caller's slope x its input bytes (applyStepOrInput).
 //
-// A backend without blob sizes cannot evaluate the rule. There each step gets a flat
-// FLOOR_GIB, and the setting raises it. Same rule as mixcr-clonotyping's shard plan.
+// Bucket rule (bucketRequestBytes): the bucket jobs of the variant and known-set aggregates and
+// the owner jobs of the state-matrix dedup, planned by aggregate-buckets.lib.tengo. A job that
+// holds num / den of the input bytes needs BUCKET_BASE_GIB + BUCKET_PER_SAMPLE_MIB x samples +
+// BUCKET_PER_INPUT_BYTE x input bytes x num / den and requests max(FLOOR_GIB, 2 x need, the
+// setting on a backend without blob sizes); without blob sizes the plan estimates the input
+// bytes from the sample count. Every bucket scans all samples, so the per-sample term does not
+// shrink with the bucket count. Smallest passing hard limit of the aa bucket job at 400 / 800 /
+// 1,600 / 4,000 samples: 3.25 / 2.75 / 2.75 / 4.5 GiB. A dedup owner job passes at 1.5 GiB at
+// 400 samples with K=16 (law: 3.3 GiB), 4 GiB at 400 with K=4 (6.0), and 4 GiB at 10 samples
+// of 4M variants with K=1 (5.1).
 //
-// Measured peak RSS per stored input byte, polars 1.33.1, 8 threads, 1 to 6 samples:
+// Flat request (flatRequestBytes): FLOOR_GIB, raised by the setting on a backend without blob
+// sizes. The per-sample table concats and the concat jobs of both aggregates request it: a
+// concat holds one part at a time, so its need follows the largest part, not the input bytes
+// (0.6 GiB for 4,000 x 7 MiB per-sample parts; 7 GiB for 256 x 245 MiB aggregate parts). Each
+// label job of the variant aggregate requests the larger of it and, with blob sizes, 4 GiB +
+// labelSlope x its label input (applyLabel).
 //
-//   aggregate-variants        1.1 to 2.1
-//   aggregate-linkers         1.0
-//   state-matrix dedup        0.5 GiB + 5.5 x input with every row distinct; 3.8 x on 3 samples
-//   state-matrix merge        0.9 to 3.4, collected in memory
-//   heat map                  2.0 to 6.2
-//   xsv import                2.0 to 5.7
+// State-matrix dedup: its matrix job holds one owner row per distinct (variant, parent) pair:
+// with blob sizes it requests 2 x (MATRIX_JOIN_BASE_GIB + MATRIX_JOIN_PER_SAMPLE_MIB x samples +
+// MATRIX_JOIN_PER_OWNER_BYTE x owner-file bytes), at least FLOOR_GIB (matrixJoinRequestBytes);
+// without, the request of the "dedup" step.
 //
-// So 10 x input covers every step by 1.6x or more.
+// Known-set aggregate: its finish jobs hold the links and totals of the matched variants (and
+// the aa one the convergence parts) and the designed tables they read: with blob sizes they
+// request 2 x (KNOWN_FINISH_BASE_GIB + KNOWN_FINISH_PER_HELD_BYTE x bytes of the held parts +
+// KNOWN_FINISH_PER_DESIGNED_BYTE x bytes of the designed tables), at least FLOOR_GIB
+// (knownFinishRequestBytes); without, the flat request. Not measured: the constants are the
+// matrix job's, and the designed term is 4 x the 0.4 GiB per million designed entries of a job
+// holding the whole known-set aggregate.
+//
+// Smallest passing hard limit at 50 / 100 / 200 samples, 8 threads; the larger of aa and nt.
+// Each need is at or above it at every point:
+//
+//   dedup                  sizes the matrix job without blob sizes. Measured on a job holding
+//                          every sample's pair rows: 4 / 4 / 8 GiB (aa; nt 8 GiB at 200); aa
+//                          13.75 / 26.75 / 53.25 GiB at 400 / 800 / 1,600 duplicated samples,
+//                          33.8 MiB per sample at 360K variants per sample
+//   dedup matrix job       3 GiB at 400 / 800 / 1,600 / 4,000 duplicated samples (7.8M distinct pairs,
+//                          71 MB of owner files, 1.3 GB matrix per sample); 6 GiB at 3 / 6 / 10
+//                          samples of 4M variants each (7.5M / 13.7M / 21.3M distinct pairs,
+//                          64 / 117 / 184 MB of owner files, 11 GB matrix per sample)
+//   heatmap                6 / 6 / 6 GiB; slope from aa, fine bisect 2.0 GiB at 50, 4.25 GiB at 200
+//                          also grows with composition rows: 100 parents, 38 GiB at 4,000 samples,
+//                          1,000 parents, 20 GiB at 200; at most 37.8 bytes per input byte
+//   matrixImport           8 / 8 / 12 GiB; slope 13.65 MiB per sample (aa ladder = nt fine)
+//   propertyImport         4 / 4 / 6 GiB
+//   knownImport            not measured; propertyImport's need (its rows are a subset)
+//   labelImport            4 / 4 / 4 GiB; slope from fine bisect
+//   linkerImport           4 / 4 / 4 GiB (ntToAa, parentNt, parentAa); slope from fine bisect
+//   perSampleTableImport   4 / 4 / 4 GiB (abundance concats); known abundance 1.25 / 2 / 2.25 GiB,
+//                          6.8 MiB per sample
+//
+// The matrix import's DuckDB budget is the limit minus the plan's Polars stage; with the input
+// hot in page cache it needs more (see its STEP_NEED entry).
 
+ll := import("@platforma-sdk/workflow-tengo:ll")
 feats := import("@platforma-sdk/workflow-tengo:feats")
+pt := import("@platforma-sdk/workflow-tengo:pt")
+smart := import("@platforma-sdk/workflow-tengo:smart")
 units := import("@platforma-sdk/workflow-tengo:units")
 math := import("math")
+json := import("json")
 
 FLOOR_GIB := 16
 
-// fallbackGiB returns the flat grant on a backend without blob sizes.
-fallbackGiB := func(aggMemGB) {
-	if !is_undefined(aggMemGB) && aggMemGB > FLOOR_GIB {
-		return int(math.ceil(aggMemGB))
-	}
-	return FLOOR_GIB
+// Bucket jobs: need = base + per-sample x samples + per-input-byte x the bucket's input bytes.
+BUCKET_BASE_GIB := 2
+BUCKET_PER_SAMPLE_MIB := 1
+BUCKET_PER_INPUT_BYTE := 6
+
+// Matrix job of the state-matrix dedup, with blob sizes: need = base + per-sample x samples +
+// per-owner-byte x bytes of the owner files.
+MATRIX_JOIN_BASE_GIB := 5
+MATRIX_JOIN_PER_SAMPLE_MIB := 1
+MATRIX_JOIN_PER_OWNER_BYTE := 20
+
+// Finish jobs of the known-set aggregate, with blob sizes.
+KNOWN_FINISH_BASE_GIB := 5
+KNOWN_FINISH_PER_HELD_BYTE := 20
+KNOWN_FINISH_PER_DESIGNED_BYTE := 4
+
+// Need of each sample-count-sized step: baseGiB + perSampleMiB x samples. The request is 2 x need.
+STEP_NEED := {
+	dedup: { baseGiB: 3, perSampleMiB: 36 },
+	heatmap: { baseGiB: 5.5, perSampleMiB: 15.5 },
+	// Base 2.5 GiB above the fit: ptabler's DuckDB budget shrinks when the input is already in
+	// page cache; a hot-input run needed 24 GiB at 100 samples.
+	matrixImport: { baseGiB: 12, perSampleMiB: 14 },
+	propertyImport: { baseGiB: 3.5, perSampleMiB: 14 },
+	knownImport: { baseGiB: 3.5, perSampleMiB: 14 },
+	labelImport: { baseGiB: 4, perSampleMiB: 3.5 },
+	linkerImport: { baseGiB: 4, perSampleMiB: 3.5 },
+	perSampleTableImport: { baseGiB: 4, perSampleMiB: 7 }
 }
 
-// apply puts `wf` on the heavy queue and sets its memory.
-apply := func(wf, aggMemGB) {
-	wf = wf.inHeavyQueue()
-	if feats.hasBlobSize {
-		return wf.memFloor(FLOOR_GIB * units.GiB)
+// countSamples returns the number of distinct elements at `sampleAxisIdx` of `keys`, JSON-encoded
+// key tuples of a dataset with a sample axis at that position.
+countSamples := func(keys, sampleAxisIdx) {
+	seen := {}
+	for k in keys {
+		seen[string(json.decode(k)[sampleAxisIdx])] = true
 	}
-	return wf.mem(fallbackGiB(aggMemGB) * units.GiB)
+	return len(seen)
 }
 
-// importMem returns the `mem` option of a variant-keyed xsv.importFile: undefined, which
-// leaves the SDK's input-size rule in charge, or the flat grant on a backend without blob
-// sizes.
-importMem := func(aggMemGB) {
+// inputBytes returns the summed blob size of the files in `collections`, maps or lists of
+// resources or of resource-map fields, or undefined on a backend without blob sizes.
+inputBytes := func(...collections) {
+	if !feats.hasBlobSize {
+		return undefined
+	}
+	total := 0
+	for c in collections {
+		for _, f in c {
+			total += ll.getBlobSize(smart.isField(f) ? f.getValue().id : f.id)
+		}
+	}
+	return total
+}
+
+// applyComputed puts `wf` on the heavy queue and requests `bytes`, an integer of at least 4 GiB.
+// Slope 0 makes pt request max(memFloor, memIntercept) with or without blob sizes.
+applyComputed := func(wf, bytes) {
+	return wf.inHeavyQueue().memSlope(0).memIntercept(bytes)
+}
+
+// labelSlope returns the request per byte of label input for one of `labelJobs` label jobs.
+// A label job needs 1 GiB + 5.24 x the label input of its letters; its letters are at most
+// ceil(26 / labelJobs) / 26 of the input.
+labelSlope := func(labelJobs) {
+	lettersPerJob := (26 + labelJobs - 1) / labelJobs
+	return int(math.ceil(10.5 * lettersPerJob / 26.0))
+}
+
+// applyLabel requests max(floorBytes, 4 GiB + labelSlope x label input) for a label job; 4 GiB
+// is pt's smallest intercept. Without blob sizes the request is floorBytes.
+applyLabel := func(wf, floorBytes, labelJobs) {
+	return wf.inHeavyQueue().memFloor(floorBytes).memIntercept(4 * units.GiB).memSlope(labelSlope(labelJobs))
+}
+
+// requestBytes returns max(FLOOR_GIB GiB, 2 x needBytes, ceil(settingGiB) GiB) as an integer.
+// settingGiB may be undefined.
+requestBytes := func(needBytes, settingGiB) {
+	bytes := FLOOR_GIB * units.GiB
+	doubled := 2 * needBytes
+	if is_float(doubled) {
+		doubled = int(math.ceil(doubled))
+	}
+	if doubled > bytes {
+		bytes = doubled
+	}
+	if !is_undefined(settingGiB) {
+		setting := int(math.ceil(settingGiB)) * units.GiB
+		if setting > bytes {
+			bytes = setting
+		}
+	}
+	return bytes
+}
+
+// settingFor returns the "Memory for aggregation" setting on a backend without blob sizes,
+// else undefined.
+settingFor := func(aggMemGB) {
 	if feats.hasBlobSize {
 		return undefined
 	}
-	return fallbackGiB(aggMemGB) * units.GiB
+	return aggMemGB
+}
+
+// flatRequestBytes returns FLOOR_GIB, raised by the setting on a backend without blob sizes, in
+// bytes.
+flatRequestBytes := func(aggMemGB) {
+	return requestBytes(0, settingFor(aggMemGB))
+}
+
+// stepRequestBytes returns the request of `step` (a STEP_NEED key) for `samples` samples, in
+// bytes. The need is a float when either constant of the step is fractional.
+stepRequestBytes := func(step, samples, aggMemGB) {
+	entry := STEP_NEED[step]
+	ll.assert(!is_undefined(entry), "no STEP_NEED entry for step %v", step)
+	need := entry.baseGiB * units.GiB + entry.perSampleMiB * units.MiB * samples
+	return requestBytes(need, settingFor(aggMemGB))
+}
+
+// bucketRequestBytes returns the request of a bucket job that holds num / den of totalBytes, the
+// bytes over all inputs, in bytes.
+bucketRequestBytes := func(samples, totalBytes, num, den, aggMemGB) {
+	inputTerm := (BUCKET_PER_INPUT_BYTE * totalBytes * num + den - 1) / den
+	need := BUCKET_BASE_GIB * units.GiB + BUCKET_PER_SAMPLE_MIB * units.MiB * samples + inputTerm
+	return requestBytes(need, settingFor(aggMemGB))
+}
+
+// matrixJoinRequestBytes returns the request of the state-matrix dedup's matrix job, in bytes.
+// ownerBytes is the sum over its owner files; undefined without blob sizes, where the job
+// requests the sized need of the "dedup" step.
+matrixJoinRequestBytes := func(samples, ownerBytes, aggMemGB) {
+	if is_undefined(ownerBytes) {
+		return stepRequestBytes("dedup", samples, aggMemGB)
+	}
+	need := MATRIX_JOIN_BASE_GIB * units.GiB + MATRIX_JOIN_PER_SAMPLE_MIB * units.MiB * samples +
+		MATRIX_JOIN_PER_OWNER_BYTE * ownerBytes
+	return requestBytes(need, undefined)
+}
+
+// applyStepOrInput puts `wf` on the heavy queue and requests the larger of the sized need of
+// `step` and 4 GiB + `slope` x input bytes. Without blob sizes the request is the step's.
+applyStepOrInput := func(wf, step, samples, aggMemGB, slope) {
+	return wf.inHeavyQueue().
+		memFloor(stepRequestBytes(step, samples, aggMemGB)).
+		memIntercept(4 * units.GiB).
+		memSlope(slope)
+}
+
+// knownFinishRequestBytes returns the request of a finish job of the known-set aggregate, in
+// bytes. heldBytes is the sum over the parts it holds and designedBytes over the designed tables
+// it reads; both undefined without blob sizes.
+knownFinishRequestBytes := func(heldBytes, designedBytes, aggMemGB) {
+	if is_undefined(heldBytes) {
+		return flatRequestBytes(aggMemGB)
+	}
+	need := KNOWN_FINISH_BASE_GIB * units.GiB + KNOWN_FINISH_PER_HELD_BYTE * heldBytes +
+		KNOWN_FINISH_PER_DESIGNED_BYTE * designedBytes
+	return requestBytes(need, undefined)
+}
+
+// importOpts returns the memory options of a sized xsv.importFile; no `mem` key, so the
+// intercept is the request with or without blob sizes.
+importOpts := func(step, samples, aggMemGB) {
+	return { memSlope: 0, memIntercept: stepRequestBytes(step, samples, aggMemGB) }
+}
+
+// readConcat reads the parquet `files` in order and returns their concatenation; one file is
+// returned as its own frame. Frame i is named idPrefix + "_" + i, or anonymously when idPrefix is
+// undefined; `each(frame, i)`, when given, maps it first.
+readConcat := func(wf, files, idPrefix, ...each) {
+	ll.assert(len(files) > 0, "no %v files", idPrefix)
+	frames := []
+	for i, file in files {
+		opts := is_undefined(idPrefix) ? {} : { id: idPrefix + "_" + string(i) }
+		f := wf.frame({ file: file, xsvType: "parquet" }, opts)
+		if len(each) > 0 {
+			f = each[0](f, i)
+		}
+		frames = append(frames, f)
+	}
+	if len(frames) == 1 {
+		return frames[0]
+	}
+	return pt.concat(frames)
+}
+
+// concatFiles returns the one file of `files`, or the out.parquet of a concat job named `name`
+// with the flat request for the setting `aggMemGB`. The parts come from one plan, so they share
+// a schema.
+concatFiles := func(name, files, aggMemGB) {
+	if len(files) == 1 {
+		return files[0]
+	}
+	wf := applyComputed(pt.workflow().name(name), flatRequestBytes(aggMemGB))
+	readConcat(wf, files, undefined).save("out.parquet")
+	return wf.run().getFile("out.parquet")
 }
 
 export {
-	FLOOR_GIB: FLOOR_GIB,
-	fallbackGiB: fallbackGiB,
-	apply: apply,
-	importMem: importMem
+	applyComputed: applyComputed,
+	labelSlope: labelSlope,
+	applyLabel: applyLabel,
+	countSamples: countSamples,
+	inputBytes: inputBytes,
+	requestBytes: requestBytes,
+	flatRequestBytes: flatRequestBytes,
+	bucketRequestBytes: bucketRequestBytes,
+	matrixJoinRequestBytes: matrixJoinRequestBytes,
+	knownFinishRequestBytes: knownFinishRequestBytes,
+	applyStepOrInput: applyStepOrInput,
+	importOpts: importOpts,
+	readConcat: readConcat,
+	concatFiles: concatFiles
 }

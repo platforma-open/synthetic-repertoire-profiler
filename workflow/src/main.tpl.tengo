@@ -1,20 +1,22 @@
 // Per sample (one FASTQ pair = one processColumn group over lane/readIndex):
 //   parse -> .mic -> repertoire analyze -> variant / aa / state-matrix TSVs + qc.json
-// Then a cross-sample aggregate turns the per-sample variants.tsv into one
-// PColumn frame per distinct variant (sequence, label, total reads, sample count).
+//   -> per-sample Parquet tables
+// Then the cross-sample aggregates turn the per-sample tables into one PColumn frame
+// per distinct variant (sequence, label, total reads, sample count).
 
 wf := import("@platforma-sdk/workflow-tengo:workflow")
+ll := import("@platforma-sdk/workflow-tengo:ll")
 assets := import("@platforma-sdk/workflow-tengo:assets")
 pframes := import("@platforma-sdk/workflow-tengo:pframes")
 pSpec := import("@platforma-sdk/workflow-tengo:pframes.spec")
 file := import("@platforma-sdk/workflow-tengo:file")
 maps := import("@platforma-sdk/workflow-tengo:maps")
 render := import("@platforma-sdk/workflow-tengo:render")
+smart := import("@platforma-sdk/workflow-tengo:smart")
 xsv := import("@platforma-sdk/workflow-tengo:pframes.xsv")
 strings := import("@platforma-sdk/workflow-tengo:strings")
 columnSpecs := import(":column-specs")
 regionConfig := import(":region-config")
-smChunks := import(":state-matrix-chunks")
 aggSizing := import(":aggregate-sizing")
 json := import("json")
 times := import("times")
@@ -25,20 +27,19 @@ repertoirePipelineTpl := assets.importTemplate(":repertoire-pipeline")
 vdjAutoRegionsTpl := assets.importTemplate(":vdj-auto-regions")
 aggregateVariantsTpl := assets.importTemplate(":aggregate-variants")
 aggregateStateMatrixTpl := assets.importTemplate(":aggregate-state-matrix")
-mergeStateMatrixTpl := assets.importTemplate(":merge-state-matrix")
 computeStateHeatmapTpl := assets.importTemplate(":compute-state-heatmap")
-aggregateRegionAnnotationTpl := assets.importTemplate(":aggregate-region-annotation")
 aggregateParentTablesTpl := assets.importTemplate(":aggregate-parent-tables")
 parentSubRegionsTpl := assets.importTemplate(":parent-subregions")
-aggregateLinkersTpl := assets.importTemplate(":aggregate-linkers")
 aggregateKnownTpl := assets.importTemplate(":aggregate-known")
 processKnownSetTpl := assets.importTemplate(":process-known-set")
 computeQcTpl := assets.importTemplate(":compute-qc")
+concatPerSampleTableTpl := assets.importTemplate(":concat-per-sample-table")
 
 // The per-sample mitool steps take their CPU and memory from :resources; the user
-// overrides perProcessMemGB / perProcessCPUs replace them. Xsv imports carry no
-// defaults: they run an unsized pt.workflow() and are sized from input volume by
-// the SDK (see aggregate-sizing).
+// overrides perProcessMemGB / perProcessCPUs replace them. The cross-sample xsv
+// imports of variant-keyed tables and per-sample tables are sized by sample count
+// (importOps, see aggregate-sizing); the other xsv imports by input volume, the
+// SDK's default.
 
 // Prerun drives the file uploads (parent FASTA / known-set TSVs) so they finish
 // during staging.
@@ -55,6 +56,17 @@ wf.body(func(args) {
 
 	inputSpec := args.resolvedInput.spec
 	inputData := args.resolvedInput.data
+	// The sample axis of the input, found by name: the model accepts it at any position.
+	sampleAxisSpec := undefined
+	sampleAxisIdx := undefined
+	for i, a in inputSpec.axesSpec {
+		if a.name == "pl7.app/sampleId" {
+			sampleAxisSpec = a
+			sampleAxisIdx = i
+			break
+		}
+	}
+	ll.assert(!is_undefined(sampleAxisSpec), "the input has no pl7.app/sampleId axis")
 	fileExtension := inputSpec.domain["pl7.app/fileExtension"]
 
 	// Opt-in nucleotide-level export (off by default). Gates the nt state matrix
@@ -69,18 +81,22 @@ wf.body(func(args) {
 	// nt keeps assignStatus == ASSIGNED, aa keeps variants carrying a knownAaKey.
 	// A level with no match signal (nt with only an aa set) exports empty.
 	exportOnlyKnown := !is_undefined(args.exportOnlyKnown) && args.exportOnlyKnown
-	// Dense matrix — variants x parentLength. Off skips the per-sample chunking, the
-	// cross-sample dedup, the exported state columns and the Residue Composition page.
+	// Dense matrix — variants x parentLength. Off skips the per-sample matrix and composition
+	// tables, the cross-sample dedup, the exported state columns and the Residue Composition page.
 	exportStateMatrix := is_undefined(args.exportStateMatrix) || args.exportStateMatrix
 	// Independent of exportNt: the nt matrix is the block's most expensive output, so it
 	// is chosen on its own. It also carries the nt parent-residue track, which mitool
 	// writes only alongside the matrix.
 	exportNtStateMatrix := !is_undefined(args.exportNtStateMatrix) && args.exportNtStateMatrix
-	// The "Memory for aggregation" setting. It applies only on a backend that cannot size
-	// the cross-sample steps from their input (see aggregate-sizing).
+	// The "Memory for aggregation" setting. It applies only on a backend without blob sizes
+	// (see aggregate-sizing).
 	aggMemGB := args.aggregationMemGB
-	// Passed to every variant-keyed xsv import below.
-	aggMem := aggSizing.importMem(aggMemGB)
+	// Sample count of the input dataset; sizes the importOps imports below.
+	samples := aggSizing.countSamples(maps.getKeys(inputData.inputs()), sampleAxisIdx)
+	// Options of a cross-sample xsv import sized as `step`.
+	importOps := func(step) {
+		return maps.merge({ splitDataAndSpec: true }, aggSizing.importOpts(step, samples, aggMemGB))
+	}
 	// nt has a match signal only when an nt known set was supplied.
 	hasNtKnown := !is_undefined(args.knownNtFileHandle)
 
@@ -197,6 +213,8 @@ wf.body(func(args) {
 		parentRegionsJson: parentRegionsJson,
 		parentRegionsFile: parentRegionsFile,
 		emitRegionAnnotation: rc.hasRegions,
+		ntRegionCols: rc.ntRegionNames,
+		aaRegionCols: rc.aaRegionNames,
 		knownNtFile: knownNtFile,
 		knownAaFile: knownAaFile,
 		knownNtIdColumn: args.knownNtIdColumn,
@@ -254,48 +272,27 @@ wf.body(func(args) {
 	ntKnownAxis := columnSpecs.knownVariantKeyAxisSpec(runScope, "nucleotide", "Known variant nt")
 	aaKnownAxis := columnSpecs.knownVariantKeyAxisSpec(runScope, "aminoacid", "Known variant aa")
 
-	// Per-sample Xsv target: axes are the data axes; processColumn prepends the
-	// sampleId partition, yielding [sampleId, …] PARTITIONED by sampleId — the
-	// shape downstream blocks (clonotype-browser) split on. No mem/cpu override —
-	// the import runs an unsized pt.workflow() and is sized from input volume
-	// (see aggregate-sizing).
-	xsvTarget := func(name, path, axes, columns) {
-		return {
-			type: "Xsv",
-			xsvType: "parquet",
-			settings: {
-				axes: axes,
-				columns: columns,
-				storageFormat: "Parquet",
-				partitionKeyLength: 0
-			},
-			name: name,
-			path: [path]
-		}
+	// Per-sample tables, imported once across samples as [sampleId, …] partitioned by
+	// sampleId — the shape downstream blocks (clonotype-browser) split on. Each entry
+	// names the per-sample parquet output and its data axes and columns.
+	perSampleTables := {
+		// Per-variant abundance (nt + aa).
+		ntAbundance: { axes: [ntVariantAxis], columns: columnSpecs.perSampleAbundanceColumns(hasUmi) },
+		aaAbundance: { axes: [aaVariantAxis], columns: columnSpecs.perSampleAbundanceColumns(hasUmi) },
+		// Known-level abundance and synonymous spread. The per-sample parquets are empty
+		// when nothing is assigned; imported only when a known set was supplied.
+		knownNtAbundance: { axes: [ntKnownAxis], columns: columnSpecs.knownAbundanceColumns(hasUmi) },
+		knownAaAbundance: { axes: [aaKnownAxis], columns: columnSpecs.knownAbundanceColumns(hasUmi) },
+		// Declared-member synonymous spread, keyed by the known-aa entity.
+		aaConvergence: { axes: [aaKnownAxis], columns: columnSpecs.convergenceColumns() },
+		// Mutation-load histogram — feeds the in-block plot, not exported.
+		ntMutationHistogram: { axes: [ntMutationCountAxis], columns: columnSpecs.mutationHistogramColumns("nucleotide", hasUmi) },
+		aaMutationHistogram: { axes: [aaMutationCountAxis], columns: columnSpecs.mutationHistogramColumns("aminoacid", hasUmi) },
+		// Residue composition [parentId, position, state] — feeds the in-block heat map,
+		// not exported. Present only when its level's matrix is on.
+		aaStateComposition: { axes: [columnSpecs.parentIdAxisSpec("Parent"), columnSpecs.positionAxisSpec("aminoacid", "Position aa"), columnSpecs.stateAxisSpec("aminoacid")], columns: columnSpecs.stateHeatmapPerSampleColumns("aminoacid", hasUmi) },
+		ntStateComposition: { axes: [columnSpecs.parentIdAxisSpec("Parent"), columnSpecs.positionAxisSpec("nucleotide", "Position nt"), columnSpecs.stateAxisSpec("nucleotide")], columns: columnSpecs.stateHeatmapPerSampleColumns("nucleotide", hasUmi) }
 	}
-	// Per-variant abundance (nt + aa).
-	ntAbundanceXsv := xsvTarget("ntAbundanceXsv", "ntAbundance", [ntVariantAxis], columnSpecs.perSampleAbundanceColumns(hasUmi))
-	aaAbundanceXsv := xsvTarget("aaAbundanceXsv", "aaAbundance", [aaVariantAxis], columnSpecs.perSampleAbundanceColumns(hasUmi))
-	// Known-level per-sample abundance + synonymous spread (always declared;
-	// the per-sample parquets are empty when nothing is assigned — added to the
-	// frame below only when a known set was supplied).
-	knownNtAbundanceXsv := xsvTarget("knownNtAbundanceXsv", "knownNtAbundance", [ntKnownAxis], columnSpecs.knownAbundanceColumns(hasUmi))
-	knownAaAbundanceXsv := xsvTarget("knownAaAbundanceXsv", "knownAaAbundance", [aaKnownAxis], columnSpecs.knownAbundanceColumns(hasUmi))
-	// Declared-member synonymous spread, keyed by the known-aa entity.
-	aaConvergenceXsv := xsvTarget("aaConvergenceXsv", "aaConvergence", [aaKnownAxis], columnSpecs.convergenceColumns())
-	// Per-sample mutation-load histogram — feeds the in-block plot, not exported.
-	ntMutationHistogramXsv := xsvTarget("ntMutationHistogramXsv", "ntMutationHistogram", [ntMutationCountAxis], columnSpecs.mutationHistogramColumns("nucleotide", hasUmi))
-	aaMutationHistogramXsv := xsvTarget("aaMutationHistogramXsv", "aaMutationHistogram", [aaMutationCountAxis], columnSpecs.mutationHistogramColumns("aminoacid", hasUmi))
-	// Per-sample residue composition — feeds the in-block heat map, not exported.
-	compositionXsv := func(level, alphabet, posLabel) {
-		return xsvTarget(level + "StateCompositionXsv", level + "StateComposition", [
-			columnSpecs.parentIdAxisSpec("Parent"),
-			columnSpecs.positionAxisSpec(alphabet, posLabel),
-			columnSpecs.stateAxisSpec(alphabet)
-		], columnSpecs.stateHeatmapPerSampleColumns(alphabet, hasUmi))
-	}
-	aaStateCompositionXsv := compositionXsv("aa", "aminoacid", "Position aa")
-	ntStateCompositionXsv := compositionXsv("nt", "nucleotide", "Position nt")
 
 	// Per-sample step reports (ResourceMap keyed [step, format]; processColumn
 	// prepends sampleId). Feeds the sample report panel (json charts + txt views)
@@ -341,10 +338,13 @@ wf.body(func(args) {
 	}
 
 	targetOutputs := [
-		// Parse output. No consumer in the model or UI — removal candidate.
+		// Parse output. No consumer in the model or UI.
 		fileOutput("parsedMic"),
-		fileOutput("variantsTsv"),
-		fileOutput("aaVariantsTsv"),
+		fileOutput("ntKeys"),
+		fileOutput("aaKeys"),
+		fileOutput("aaWide"),
+		fileOutput("ntKnownKeys"),
+		fileOutput("aaKnownKeys"),
 		fileOutput("regionAnnotationTsv"),
 		fileOutput("aaParentResiduesTsv"),
 		fileOutput("ntParentResiduesTsv"),
@@ -353,30 +353,34 @@ wf.body(func(args) {
 		fileOutput("paramsJson"),
 		fileOutput("ntAbundance"),
 		fileOutput("aaAbundance"),
-		// Raw per-sample composition files, summed into the pooled heat map.
-		fileOutput("aaStateComposition"),
-		fileOutput("ntStateComposition"),
 		fileOutput("knownDesignedNt"),
 		fileOutput("knownDesignedAa"),
 		fileOutput("aaConvergence"),
 		fileOutput("qcRow"),
 		reportsOutput,
-		ntAbundanceXsv,
-		aaAbundanceXsv,
-		ntMutationHistogramXsv,
-		aaMutationHistogramXsv,
-		aaStateCompositionXsv,
-		ntStateCompositionXsv,
-		knownNtAbundanceXsv,
-		knownAaAbundanceXsv,
-		aaConvergenceXsv,
+		fileOutput("knownNtAbundance"),
+		fileOutput("knownAaAbundance"),
+		fileOutput("ntMutationHistogram"),
+		fileOutput("aaMutationHistogram"),
 		stepLogsOutput
 	]
-	// State matrix, split by position chunk inside the per-sample job: one plain File
-	// output per level per chunk key (see state-matrix-chunks outputName).
-	for chunkKey in smChunks.keys() {
-		targetOutputs = append(targetOutputs, fileOutput(smChunks.outputName("aa", chunkKey)))
-		targetOutputs = append(targetOutputs, fileOutput(smChunks.outputName("nt", chunkKey)))
+	// nt wide columns, read by the nt jobs of the variant aggregate only.
+	if exportNt {
+		targetOutputs = append(targetOutputs, fileOutput("ntWide"))
+	}
+	// Residue composition, summed into the pooled heat map: for each level that is on.
+	if exportStateMatrix {
+		targetOutputs = append(targetOutputs, fileOutput("aaStateComposition"))
+	}
+	if exportNtStateMatrix {
+		targetOutputs = append(targetOutputs, fileOutput("ntStateComposition"))
+	}
+	// State matrix restricted to the kept variants, one File per level that is on.
+	if exportStateMatrix {
+		targetOutputs = append(targetOutputs, fileOutput("aaStateMatrix"))
+	}
+	if exportNtStateMatrix {
+		targetOutputs = append(targetOutputs, fileOutput("ntStateMatrix"))
 	}
 
 	mitoolResources := {}
@@ -412,71 +416,136 @@ wf.body(func(args) {
 		}
 	)
 
-	// Cross-sample / cross-variant properties (nt + aa): one ephemeral reads the
-	// per-sample abundance parquets (totals) + raw variant TSVs (sample-independent
-	// metadata) and emits per-variant property tables.
+	// One concat job and one import job per table, whatever the sample count.
+	importPerSampleTable := func(name) {
+		table := perSampleTables[name]
+		concatRun := render.createEphemeral(concatPerSampleTableTpl, {
+			aggMemGB: aggMemGB,
+			table: name,
+			tableData: perSampleResults.outputData(name)
+		})
+		return xsv.importFile(
+			concatRun.output("table"),
+			"parquet",
+			{
+				axes: [{ column: "sampleId", spec: sampleAxisSpec }] + table.axes,
+				columns: table.columns,
+				storageFormat: "Parquet",
+				partitionKeyLength: 1
+			},
+			importOps("perSampleTableImport")
+		)
+	}
+
+	// Cross-sample / cross-variant properties (nt + aa) and the linkers: one ephemeral
+	// reads the per-sample abundance parquets (totals) and the per-sample variant
+	// metadata parquets, and emits per-variant property tables and the linker tables.
+	// Without exportNt the nt wide map is a null resource.
 	aggVarsRun := render.createEphemeral(aggregateVariantsTpl, {
 		aggMemGB: aggMemGB,
 		ntAbundanceData: perSampleResults.outputData("ntAbundance"),
 		aaAbundanceData: perSampleResults.outputData("aaAbundance"),
-		variantsTsvData: perSampleResults.outputData("variantsTsv"),
-		aaVariantsTsvData: perSampleResults.outputData("aaVariantsTsv"),
+		ntKeysData: perSampleResults.outputData("ntKeys"),
+		ntWideData: exportNt ? perSampleResults.outputData("ntWide") : smart.createNullResource(),
+		aaKeysData: perSampleResults.outputData("aaKeys"),
+		aaWideData: perSampleResults.outputData("aaWide"),
 		ntRegionCols: rc.ntRegionNames,
 		aaRegionCols: rc.aaRegionNames,
-		hasUmi: hasUmi
+		hasUmi: hasUmi,
+		exportNt: exportNt,
+		exportOnlyKnown: exportOnlyKnown,
+		hasNtKnown: hasNtKnown,
+		aggBuckets: args.aggBuckets
 	})
-	importProps := func(file, axis, isAa, regionNames) {
-		return xsv.importFile(
-			file,
-			"tsv",
-			{
-				axes: [axis],
-				columns: columnSpecs.aggregatedColumns(isAa ? "aminoacid" : "nucleotide", isAa, regionNames, rc.completeFeatureName, hasUmi, regionChains, chainIds),
-				storageFormat: "Parquet",
-				partitionKeyLength: 0
-			},
-			{ splitDataAndSpec: true, mem: aggMem }
-		)
+	// The variant label comes from its own Parquet table (variantKey, variantLabel); the
+	// other per-variant columns from the properties table. One result map holds both.
+	importProps := func(file, labelFile, axis, isAa, regionNames) {
+		propCols := []
+		labelCols := []
+		for c in columnSpecs.aggregatedColumns(isAa ? "aminoacid" : "nucleotide", isAa, regionNames, rc.completeFeatureName, hasUmi, regionChains, chainIds) {
+			if c.column == "variantLabel" {
+				labelCols = append(labelCols, c)
+			} else {
+				propCols = append(propCols, c)
+			}
+		}
+		importCols := func(f, cols, step) {
+			return xsv.importFile(
+				f,
+				"parquet",
+				{
+					axes: [axis],
+					columns: cols,
+					storageFormat: "Parquet",
+					partitionKeyLength: 0
+				},
+				importOps(step)
+			)
+		}
+		merged := {}
+		for k, v in importCols(file, propCols, "propertyImport") {
+			merged[k] = v
+		}
+		for k, v in importCols(labelFile, labelCols, "labelImport") {
+			merged[k] = v
+		}
+		return merged
 	}
-	ntPropsTsv := aggVarsRun.output("ntProperties")
-	aaPropsTsv := aggVarsRun.output("aaProperties")
+	ntPropsFile := aggVarsRun.output("ntProperties")
+	aaPropsFile := aggVarsRun.output("aaProperties")
 	// aa properties always; nt properties only when exported (skip the import
 	// entirely otherwise — nothing downstream consumes them).
 	ntPropsCols := undefined
 	if exportNt {
-		ntPropsCols = importProps(ntPropsTsv, ntVariantAxis, false, rc.ntRegionNames)
+		ntPropsCols = importProps(ntPropsFile, aggVarsRun.output("ntLabels"), ntVariantAxis, false, rc.ntRegionNames)
 	}
-	aaPropsCols := importProps(aaPropsTsv, aaVariantAxis, true, rc.aaRegionNames)
+	aaPropsCols := importProps(aaPropsFile, aggVarsRun.output("aaLabels"), aaVariantAxis, true, rc.aaRegionNames)
 
 	// State matrix [variantKey, parentId, position] -> state, deduped cross-sample.
-	// aa always; nt only when nt export is enabled (its per-sample TSV is an empty
-	// placeholder otherwise — see repertoire-pipeline). Same ephemeral aggregate
-	// serves both levels.
-	importStateMatrix := func(levelPrefix, variantAxis, alphabet, posLabel) {
-		// One dedup job per position chunk, then a streaming concat of the results.
-		mergeInputs := { aggMemGB: aggMemGB }
-		for idx, key in smChunks.keys() {
-			chunkRun := render.createEphemeral(aggregateStateMatrixTpl, {
-				aggMemGB: aggMemGB,
-				stateMatrixData: perSampleResults.outputData(smChunks.outputName(levelPrefix, key))
-			})
-			mergeInputs["chunk" + string(idx)] = chunkRun.output("stateMatrix")
+	// aa follows exportStateMatrix, nt exportNtStateMatrix; a level that is off has a null
+	// per-sample resource and is not imported. Same ephemeral aggregate serves both levels.
+	//
+	// Imported with the duckdb engine: the default engine fails above 2^32 rows and above
+	// 32,767 row groups of 122,880 rows in one part (4,026,408,960 rows); the duckdb engine
+	// sizes row groups from the row count. It runs only when no axis carries naRegex, so the
+	// axes go without it and keep empty values; join-state-matrix drops an empty parentId,
+	// the only axis that can hold one.
+	withoutNaRegex := func(axis) {
+		res := {}
+		for k, v in axis {
+			if k != "naRegex" {
+				res[k] = v
+			}
 		}
-		smRun := render.createEphemeral(mergeStateMatrixTpl, mergeInputs)
+		return res
+	}
+	importStateMatrix := func(levelPrefix, variantAxis, alphabet, posLabel) {
+		// The level's abundance tables name the variants each sample keeps; its keys
+		// tables name the parent mitool gave each variant in that sample.
+		smRun := render.createEphemeral(aggregateStateMatrixTpl, {
+			aggMemGB: aggMemGB,
+			level: levelPrefix,
+			stateMatrixData: perSampleResults.outputData(levelPrefix + "StateMatrix"),
+			abundanceData: perSampleResults.outputData(levelPrefix + "Abundance"),
+			keysData: perSampleResults.outputData(levelPrefix + "Keys"),
+			keysKeyColumn: levelPrefix == "aa" ? "aaVariantKey" : "variantKey",
+			aggBuckets: args.aggBuckets
+		})
 		return xsv.importFile(
 			smRun.output("stateMatrix"),
-			"tsv",
+			"parquet",
 			{
 				axes: [
-					variantAxis,
-					columnSpecs.parentIdAxisSpec("Parent"),
-					columnSpecs.positionAxisSpec(alphabet, posLabel)
+					withoutNaRegex(variantAxis),
+					withoutNaRegex(columnSpecs.parentIdAxisSpec("Parent")),
+					withoutNaRegex(columnSpecs.positionAxisSpec(alphabet, posLabel))
 				],
 				columns: columnSpecs.stateMatrixColumns(alphabet),
 				storageFormat: "Parquet",
-				partitionKeyLength: 0
+				partitionKeyLength: 0,
+				importEngine: "duckdb"
 			},
-			{ splitDataAndSpec: true, mem: aggMem }
+			importOps("matrixImport")
 		)
 	}
 	aaStateMatrixCols := undefined
@@ -495,10 +564,16 @@ wf.body(func(args) {
 	// column identity (see heatmapRegionColumns) instead of borrowing this one.
 	regionAnnotationTsv := undefined
 	if rc.hasRegions {
-		regionAnnRun := render.createEphemeral(aggregateRegionAnnotationTpl, {
-			regionAnnotationData: perSampleResults.outputData("regionAnnotationTsv")
+		// mitool writes one row per position: the widest containing span in `region`, the
+		// narrowest in `subRegion`, equal where nothing is subdivided. Both are carried; the
+		// import's column specs decide whether subRegion becomes a column.
+		regionAnnRun := render.createEphemeral(aggregateParentTablesTpl, {
+			table: "regionAnnotationTsv",
+			tableData: perSampleResults.outputData("regionAnnotationTsv"),
+			keys: ["parentId", "position"],
+			valueCols: ["region", "subRegion"]
 		})
-		regionAnnotationTsv = regionAnnRun.output("regionAnnotation")
+		regionAnnotationTsv = regionAnnRun.output("table")
 		regionAnnotationCols = xsv.importFile(
 			regionAnnotationTsv,
 			"tsv",
@@ -520,6 +595,7 @@ wf.body(func(args) {
 	// can never show a different parent.
 	importParentResidues := func(perSampleOutput, alphabet, posLabel) {
 		run := render.createEphemeral(aggregateParentTablesTpl, {
+			table: perSampleOutput,
 			tableData: perSampleResults.outputData(perSampleOutput),
 			keys: ["parentId", "position"],
 			valueCols: ["residue"]
@@ -548,6 +624,7 @@ wf.body(func(args) {
 	// Whole parent sequence, keyed [parentId]. One aggregate, then one import per level rather
 	// than one import with both column specs, so each level carries its own level trace.
 	parentSeqRun := render.createEphemeral(aggregateParentTablesTpl, {
+		table: "parentsTsv",
 		tableData: perSampleResults.outputData("parentsTsv"),
 		keys: ["parentId"],
 		valueCols: ["ntSequence", "aaSequence"]
@@ -599,27 +676,19 @@ wf.body(func(args) {
 		)
 	}
 
-	// Linkers (nt→aa, parent→nt, parent→aa). One-side leads in the axes.
-	linkersRun := render.createEphemeral(aggregateLinkersTpl, {
-		aggMemGB: aggMemGB,
-		variantsTsvData: perSampleResults.outputData("variantsTsv"),
-		aaVariantsTsvData: perSampleResults.outputData("aaVariantsTsv"),
-		// Export-only-matched filter: nt linkers keep assignStatus == ASSIGNED
-		// (empty when no nt known set), aa linkers keep rows with a knownAaKey.
-		exportOnlyKnown: exportOnlyKnown,
-		hasNtKnown: hasNtKnown
-	})
+	// Linkers (nt→aa, parent→nt, parent→aa), built by the variant aggregate. One-side
+	// leads in the axes.
 	importLinker := func(file, axes, name) {
 		return xsv.importFile(
 			file,
-			"tsv",
+			"parquet",
 			{
 				axes: axes,
 				columns: columnSpecs.linkerColumns(name),
 				storageFormat: "Parquet",
 				partitionKeyLength: 0
 			},
-			{ splitDataAndSpec: true, mem: aggMem }
+			importOps("linkerImport")
 		)
 	}
 	// nt→aa and parent→nt linkers reference the nt variant axis, so they are
@@ -628,7 +697,7 @@ wf.body(func(args) {
 	parentNtCols := undefined
 	if exportNt {
 		ntToAaCols = importLinker(
-			linkersRun.output("ntToAa"),
+			aggVarsRun.output("ntToAa"),
 			[
 				columnSpecs.variantKeyAxisSpec(variantScope, "aminoacid", "Variant aa", "aaKey"),
 				columnSpecs.variantKeyAxisSpec(variantScope, "nucleotide", "Variant nt", "ntKey")
@@ -636,7 +705,7 @@ wf.body(func(args) {
 			"pl7.app/repertoire/aaToNt"
 		)
 		parentNtCols = importLinker(
-			linkersRun.output("parentNt"),
+			aggVarsRun.output("parentNt"),
 			[
 				columnSpecs.parentIdAxisSpec("Parent"),
 				columnSpecs.variantKeyAxisSpec(variantScope, "nucleotide", "Variant nt", "ntKey")
@@ -645,7 +714,7 @@ wf.body(func(args) {
 		)
 	}
 	parentAaCols := importLinker(
-		linkersRun.output("parentAa"),
+		aggVarsRun.output("parentAa"),
 		[
 			columnSpecs.parentIdAxisSpec("Parent"),
 			columnSpecs.variantKeyAxisSpec(variantScope, "aminoacid", "Variant aa", "aaKey")
@@ -679,20 +748,12 @@ wf.body(func(args) {
 	// Per-sample abundance ([sampleId, variantKey], partitioned by sampleId) — the
 	// downstream anchor. nt (gated by exportNt) + aa (always).
 	if exportNt {
-		for columnName in perSampleResults.listXsvColumns("ntAbundanceXsv") {
-			variantsPfBuilder.add(
-				"perSampleNt/" + columnName,
-				ntTrace.inject(perSampleResults.outputSpec("ntAbundanceXsv", columnName)),
-				perSampleResults.outputData("ntAbundanceXsv", columnName)
-			)
+		for k, v in importPerSampleTable("ntAbundance") {
+			variantsPfBuilder.add("perSampleNt/" + k, ntTrace.inject(v.spec), v.data)
 		}
 	}
-	for columnName in perSampleResults.listXsvColumns("aaAbundanceXsv") {
-		variantsPfBuilder.add(
-			"perSampleAa/" + columnName,
-			aaTrace.inject(perSampleResults.outputSpec("aaAbundanceXsv", columnName)),
-			perSampleResults.outputData("aaAbundanceXsv", columnName)
-		)
+	for k, v in importPerSampleTable("aaAbundance") {
+		variantsPfBuilder.add("perSampleAa/" + k, aaTrace.inject(v.spec), v.data)
 	}
 	// Per-variant cross-sample columns ([variantKey]): label, sequence, totals,
 	// (aa) ntVariantCount. nt gated by exportNt.
@@ -767,20 +828,16 @@ wf.body(func(args) {
 
 	// --- Mutation-histogram plot frame ----------------------------------------
 	mutationHistogramPfBuilder := pframes.pFrameBuilder()
-	addMutationHistogram := func(prefix, xsvName, trace) {
-		for columnName in perSampleResults.listXsvColumns(xsvName) {
-			mutationHistogramPfBuilder.add(
-				prefix + columnName,
-				trace.inject(perSampleResults.outputSpec(xsvName, columnName)),
-				perSampleResults.outputData(xsvName, columnName)
-			)
+	addMutationHistogram := func(prefix, tableName, trace) {
+		for k, v in importPerSampleTable(tableName) {
+			mutationHistogramPfBuilder.add(prefix + k, trace.inject(v.spec), v.data)
 		}
 	}
 	// aa always; nt only when nt export is on (same gating as the rest of the block).
 	if exportNt {
-		addMutationHistogram("nt/", "ntMutationHistogramXsv", ntTrace)
+		addMutationHistogram("nt/", "ntMutationHistogram", ntTrace)
 	}
-	addMutationHistogram("aa/", "aaMutationHistogramXsv", aaTrace)
+	addMutationHistogram("aa/", "aaMutationHistogram", aaTrace)
 	mutationHistogramPf := mutationHistogramPfBuilder.build()
 
 	// --- Per-position residue composition heat-map frame ----------------------
@@ -793,15 +850,17 @@ wf.body(func(args) {
 	// parent: positions from different parents are different coordinate systems, so
 	// the page maps parentId to a grouping (single parent) or to tabs (several).
 	stateHeatmapPfBuilder := pframes.pFrameBuilder()
-	addStateHeatmap := func(prefix, compositionData, alphabet, posLabel, trace, parentResidueCols) {
+	addStateHeatmap := func(level, compositionData, alphabet, posLabel, trace, parentResidueCols) {
+		prefix := level + "/"
 		hmRun := render.createEphemeral(computeStateHeatmapTpl, {
 			aggMemGB: aggMemGB,
+			level: level,
 			compositionData: compositionData,
 			hasUmi: hasUmi
 		})
 		hmCols := xsv.importFile(
 			hmRun.output("stateHeatmap"),
-			"tsv",
+			"parquet",
 			{
 				axes: [
 					columnSpecs.parentIdAxisSpec("Parent"),
@@ -822,30 +881,27 @@ wf.body(func(args) {
 			stateHeatmapPfBuilder.add(prefix + "parent/" + k, trace.inject(v.spec), v.data)
 		}
 	}
-	// Sums the per-sample composition, which is empty when its matrix flag is off.
+	// Sums the per-sample composition, per level whose matrix flag is on; a level that is off
+	// has a null per-sample resource.
 	if exportStateMatrix {
-		addStateHeatmap("aa/", perSampleResults.outputData("aaStateComposition"), "aminoacid", "Position aa", aaTrace, aaParentResidueCols)
+		addStateHeatmap("aa", perSampleResults.outputData("aaStateComposition"), "aminoacid", "Position aa", aaTrace, aaParentResidueCols)
 	}
 	if exportNtStateMatrix {
-		addStateHeatmap("nt/", perSampleResults.outputData("ntStateComposition"), "nucleotide", "Position nt", ntTrace, ntParentResidueCols)
+		addStateHeatmap("nt", perSampleResults.outputData("ntStateComposition"), "nucleotide", "Position nt", ntTrace, ntParentResidueCols)
 	}
 	// Per-sample composition cells, [sampleId, parentId, position, state], computed
 	// in each sample's own job. Axes 1-3 match the aggregate map's, so these share the
 	// parent-residue and region tracks added above.
-	addStateComposition := func(prefix, xsvName, trace) {
-		for columnName in perSampleResults.listXsvColumns(xsvName) {
-			stateHeatmapPfBuilder.add(
-				prefix + columnName,
-				trace.inject(perSampleResults.outputSpec(xsvName, columnName)),
-				perSampleResults.outputData(xsvName, columnName)
-			)
+	addStateComposition := func(prefix, tableName, trace) {
+		for k, v in importPerSampleTable(tableName) {
+			stateHeatmapPfBuilder.add(prefix + k, trace.inject(v.spec), v.data)
 		}
 	}
 	if exportStateMatrix {
-		addStateComposition("aaPerSample/", "aaStateCompositionXsv", aaTrace)
+		addStateComposition("aaPerSample/", "aaStateComposition", aaTrace)
 	}
 	if exportNtStateMatrix {
-		addStateComposition("ntPerSample/", "ntStateCompositionXsv", ntTrace)
+		addStateComposition("ntPerSample/", "ntStateComposition", ntTrace)
 	}
 	// Region membership as a second [parentId, position] track. The cross-sample
 	// region table is aa-positioned, so it rides the aa map only. Imported here a
@@ -885,8 +941,14 @@ wf.body(func(args) {
 	if !is_undefined(knownNtFile) || !is_undefined(knownAaFile) {
 		knownRun := render.createEphemeral(aggregateKnownTpl, {
 			aggMemGB: aggMemGB,
-			variantsTsvData: perSampleResults.outputData("variantsTsv"),
-			aaVariantsTsvData: perSampleResults.outputData("aaVariantsTsv"),
+			ntKnownKeysData: perSampleResults.outputData("ntKnownKeys"),
+			aaKnownKeysData: perSampleResults.outputData("aaKnownKeys"),
+			knownNtAbundanceData: perSampleResults.outputData("knownNtAbundance"),
+			knownAaAbundanceData: perSampleResults.outputData("knownAaAbundance"),
+			// A known aa entry's sequence is read from the aa property table.
+			aaProperties: aggVarsRun.output("aaProperties"),
+			hasNtKnown: hasNtKnown,
+			aggBuckets: args.aggBuckets,
 			knownDesignedNtData: perSampleResults.outputData("knownDesignedNt"),
 			knownDesignedAaData: perSampleResults.outputData("knownDesignedAa"),
 			aaConvergenceData: perSampleResults.outputData("aaConvergence"),
@@ -896,13 +958,14 @@ wf.body(func(args) {
 			exportOnlyKnown: exportOnlyKnown,
 			hasUmi: hasUmi
 		})
+		// The known-set aggregate writes Parquet.
 		importKnown := func(file, axes, columns) {
-			return xsv.importFile(file, "tsv", {
+			return xsv.importFile(file, "parquet", {
 				axes: axes,
 				columns: columns,
 				storageFormat: "Parquet",
 				partitionKeyLength: 0
-			}, { splitDataAndSpec: true, mem: aggMem })
+			}, importOps("knownImport"))
 		}
 
 		// Dynamic import-column specs for the mapped metadata fields. The column
@@ -942,7 +1005,13 @@ wf.body(func(args) {
 				sequenceColumn: seqCol,
 				metadataColumns: descriptors
 			})
-			return importKnown(metaRun.output("metadata"), [axis], metadataImportColumns(descriptors))
+			// process-known-set writes a TSV.
+			return xsv.importFile(metaRun.output("metadata"), "tsv", {
+				axes: [axis],
+				columns: metadataImportColumns(descriptors),
+				storageFormat: "Parquet",
+				partitionKeyLength: 0
+			}, importOps("knownImport"))
 		}
 		// nt overlay — only when an nt known set ran (otherwise the nt tables are
 		// empty; skip importing them).
@@ -985,7 +1054,7 @@ wf.body(func(args) {
 			// both reference the nt known axis, exported only when nt export is on.
 			if exportNt {
 				// The knownAaToNt linker's two axes are both knownVariantKey (aa
-				// one-side leads, nt many-side follows) — distinct TSV column names
+				// one-side leads, nt many-side follows) — distinct column names
 				// per axis. (Synonymous count + convergence summary are keyed
 				// [knownVariantKey(aa)] and handled in the aa block / table below.)
 				aaKnownAxisLink := columnSpecs.knownVariantKeyAxisSpec(runScope, "aminoacid", "Known variant aa", "knownKeyAa")
@@ -1000,21 +1069,16 @@ wf.body(func(args) {
 				}
 
 				// Known nt× sample abundance.
-				for columnName in perSampleResults.listXsvColumns("knownNtAbundanceXsv") {
-					variantsPfBuilder.add(
-						"knownAbundanceNt/" + columnName,
-						ntTrace.inject(perSampleResults.outputSpec("knownNtAbundanceXsv", columnName)),
-						perSampleResults.outputData("knownNtAbundanceXsv", columnName)
-					)
+				for k, v in importPerSampleTable("knownNtAbundance") {
+					variantsPfBuilder.add("knownAbundanceNt/" + k, ntTrace.inject(v.spec), v.data)
 				}
 			}
 
 			// Block-local Known Variants (NT) table — EVERY designed nt entry, with
 			// the matched abundance left-joined (blank readCountTotal/sampleCount for
-			// undetected designed entries). Merges the former "Known Variants (NT)"
-			// and "Unmatched Designed (NT)" pages into one view. Metadata is
-			// matched-only (undetected rows show blank metadata cells). The exported
-			// overlay above stays matched-only (knownNtCols).
+			// undetected designed entries), so matched and undetected entries share
+			// one view. Metadata is matched-only (undetected rows show blank metadata
+			// cells). The exported overlay above stays matched-only (knownNtCols).
 			knownNtAllCols := importKnown(
 				knownRun.output("knownNtAll"),
 				[ntKnownAxis],
@@ -1059,19 +1123,11 @@ wf.body(func(args) {
 		}
 		// Known aa× sample abundance + synonymous-spread QC ([sampleId,
 		// variantKey(aa)]).
-		for columnName in perSampleResults.listXsvColumns("knownAaAbundanceXsv") {
-			variantsPfBuilder.add(
-				"knownAbundanceAa/" + columnName,
-				aaTrace.inject(perSampleResults.outputSpec("knownAaAbundanceXsv", columnName)),
-				perSampleResults.outputData("knownAaAbundanceXsv", columnName)
-			)
+		for k, v in importPerSampleTable("knownAaAbundance") {
+			variantsPfBuilder.add("knownAbundanceAa/" + k, aaTrace.inject(v.spec), v.data)
 		}
-		for columnName in perSampleResults.listXsvColumns("aaConvergenceXsv") {
-			variantsPfBuilder.add(
-				"convergence/" + columnName,
-				aaTrace.inject(perSampleResults.outputSpec("aaConvergenceXsv", columnName)),
-				perSampleResults.outputData("aaConvergenceXsv", columnName)
-			)
+		for k, v in importPerSampleTable("aaConvergence") {
+			variantsPfBuilder.add("convergence/" + k, aaTrace.inject(v.spec), v.data)
 		}
 
 		// Declared synonymous count + cross-sample convergence summary, both keyed
@@ -1114,7 +1170,7 @@ wf.body(func(args) {
 	qcColumns := xsv.importFile(
 		qcRun.output("qcTable"),
 		"tsv",
-		columnSpecs.qcColumns(inputSpec.axesSpec[0], hasUmi),
+		columnSpecs.qcColumns(sampleAxisSpec, hasUmi),
 		{ splitDataAndSpec: true }
 	)
 	qcPfBuilder := pframes.pFrameBuilder()
@@ -1126,8 +1182,6 @@ wf.body(func(args) {
 	outputs := {
 		// See fileOutput("parsedMic") above.
 		parsedMic: perSampleResults.outputData("parsedMic"),
-		variantsTsv: perSampleResults.output("variantsTsv"),
-		aaVariantsTsv: perSampleResults.output("aaVariantsTsv"),
 		// outputData so the model can resolve("qcJson") + parseResourceMap it
 		// (the per-sample qc.json is written at the end of analyze → its
 		// presence is the per-sample "done" signal).
