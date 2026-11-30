@@ -109,3 +109,15 @@ TestKnownFinishRequest := func() {
 	// Without blob sizes: the flat request.
 	test.isEqual(16 * units.GiB, aggSizing.knownFinishRequestBytes(undefined, undefined, undefined))
 }
+
+TestChunkBySizeKeepsConsecutiveRunsUnderTarget := func() {
+	test.isEqual([[0, 1], [2], [3, 4]], aggSizing.chunkBySize([3, 4, 6, 2, 5], 7))
+}
+
+TestChunkBySizeGivesAnOversizedItemItsOwnRun := func() {
+	test.isEqual([[0], [1], [2]], aggSizing.chunkBySize([1, 10, 1], 5))
+}
+
+TestChunkBySizeKeepsEverythingInOneRunUnderTarget := func() {
+	test.isEqual([[0, 1, 2]], aggSizing.chunkBySize([1, 1, 1], 512 * MiB))
+}
