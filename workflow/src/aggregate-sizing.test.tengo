@@ -111,13 +111,13 @@ TestKnownFinishRequest := func() {
 }
 
 TestChunkBySizeKeepsConsecutiveRunsUnderTarget := func() {
-	test.isEqual([[0, 1], [2], [3, 4]], aggSizing.chunkBySize([3, 4, 6, 2, 5], 7))
+	test.isEqual([["a", "b"], ["c"], ["d", "e"]], aggSizing.chunkBySize(["a", "b", "c", "d", "e"], [3, 4, 6, 2, 5], 7))
 }
 
 TestChunkBySizeGivesAnOversizedItemItsOwnRun := func() {
-	test.isEqual([[0], [1], [2]], aggSizing.chunkBySize([1, 10, 1], 5))
+	test.isEqual([[0], [1], [2]], aggSizing.chunkBySize([0, 1, 2], [1, 10, 1], 5))
 }
 
 TestChunkBySizeKeepsEverythingInOneRunUnderTarget := func() {
-	test.isEqual([[0, 1, 2]], aggSizing.chunkBySize([1, 1, 1], 512 * MiB))
+	test.isEqual([[0, 1, 2]], aggSizing.chunkBySize([0, 1, 2], [1, 1, 1], 512 * MiB))
 }

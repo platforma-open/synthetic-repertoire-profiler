@@ -245,20 +245,20 @@ applyInput := func(wf, slope) {
 		memSlope(slope)
 }
 
-// chunkBySize splits the indices of `sizes` (bytes per item, in order) into runs of consecutive
-// indices whose sizes sum to at most `target`; a run holds at least one index.
-chunkBySize := func(sizes, target) {
+// chunkBySize splits `items` into runs of consecutive items whose `sizes` (bytes per item, in
+// the same order) sum to at most `target`; a run holds at least one item.
+chunkBySize := func(items, sizes, target) {
 	chunks := []
 	cur := []
 	curBytes := 0
-	for i, b in sizes {
-		if len(cur) > 0 && curBytes + b > target {
+	for i, item in items {
+		if len(cur) > 0 && curBytes + sizes[i] > target {
 			chunks = append(chunks, cur)
 			cur = []
 			curBytes = 0
 		}
-		cur = append(cur, i)
-		curBytes += b
+		cur = append(cur, item)
+		curBytes += sizes[i]
 	}
 	if len(cur) > 0 {
 		chunks = append(chunks, cur)
@@ -276,15 +276,7 @@ heatmapChunks := func(files) {
 	for f in files {
 		sizes = append(sizes, inputBytes([f]))
 	}
-	result := []
-	for idx in chunkBySize(sizes, HEATMAP_CHUNK_BYTES) {
-		chunk := []
-		for i in idx {
-			chunk = append(chunk, files[i])
-		}
-		result = append(result, chunk)
-	}
-	return result
+	return chunkBySize(files, sizes, HEATMAP_CHUNK_BYTES)
 }
 
 // knownFinishRequestBytes returns the request of a finish job of the known-set aggregate, in
