@@ -28,9 +28,11 @@
 // of 4M variants with K=1 (5.1).
 //
 // Flat request (flatRequestBytes): FLOOR_GIB, raised by the setting on a backend without blob
-// sizes. The per-sample table concats and the concat jobs of both aggregates request it: a
-// concat holds one part at a time, so its need follows the largest part, not the input bytes
-// (0.6 GiB for 4,000 x 7 MiB per-sample parts; 7 GiB for 256 x 245 MiB aggregate parts). Each
+// sizes. Concat jobs (concatRequestBytes): the per-sample table concats and the concat jobs of
+// both aggregates hold one part at a time, so their need follows the largest part, not the input
+// bytes: CONCAT_BASE_GIB + CONCAT_PER_PART_BYTE x the largest part, requested at max(FLOOR_GIB,
+// 2 x need); without blob sizes, the flat request. Smallest passing hard limit at 8 threads:
+// 0.6 GiB for 4,000 x 7 MiB parts, 7 GiB for 256 x 245 MiB, 11.5 GiB for 8 x 735 MiB. Each
 // label job of the variant aggregate requests the larger of it and, with blob sizes, 4 GiB +
 // labelSlope x its label input (applyLabel).
 //
@@ -76,6 +78,7 @@ ll := import("@platforma-sdk/workflow-tengo:ll")
 feats := import("@platforma-sdk/workflow-tengo:feats")
 pt := import("@platforma-sdk/workflow-tengo:pt")
 smart := import("@platforma-sdk/workflow-tengo:smart")
+render := import("@platforma-sdk/workflow-tengo:render")
 units := import("@platforma-sdk/workflow-tengo:units")
 math := import("math")
 json := import("json")
@@ -102,7 +105,11 @@ KNOWN_FINISH_PER_DESIGNED_BYTE := 4
 // Measured need per input byte above 1 GiB of need: chunk at most 40.2, final at most 55.
 HEATMAP_CHUNK_BYTES := 512 * units.MiB
 HEATMAP_CHUNK_SLOPE := 80
-HEATMAP_FINAL_SLOPE := 90
+HEATMAP_FINAL_SLOPE := 110
+
+// Concat jobs, with blob sizes: need = base + per-part-byte x bytes of the largest part.
+CONCAT_BASE_GIB := 5
+CONCAT_PER_PART_BYTE := 10
 
 // Need of each sample-count-sized step: baseGiB + perSampleMiB x samples. The request is 2 x need.
 STEP_NEED := {
@@ -196,6 +203,31 @@ settingFor := func(aggMemGB) {
 // bytes.
 flatRequestBytes := func(aggMemGB) {
 	return requestBytes(0, settingFor(aggMemGB))
+}
+
+// concatRequestBytes returns the request of a concat job whose largest part has
+// largestPartBytes, in bytes; the flat request when that is undefined (no blob sizes).
+concatRequestBytes := func(largestPartBytes, aggMemGB) {
+	if is_undefined(largestPartBytes) {
+		return flatRequestBytes(aggMemGB)
+	}
+	return requestBytes(CONCAT_BASE_GIB * units.GiB + CONCAT_PER_PART_BYTE * largestPartBytes, undefined)
+}
+
+// largestPartBytes returns the blob size of the largest of `files`, or undefined on a backend
+// without blob sizes.
+largestPartBytes := func(files) {
+	if !feats.hasBlobSize {
+		return undefined
+	}
+	largest := 0
+	for f in files {
+		b := inputBytes([f])
+		if b > largest {
+			largest = b
+		}
+	}
+	return largest
 }
 
 // stepRequestBytes returns the request of `step` (a STEP_NEED key) for `samples` samples, in
@@ -317,16 +349,23 @@ readConcat := func(wf, files, idPrefix, ...each) {
 	return pt.concat(frames)
 }
 
-// concatFiles returns the one file of `files`, or the out.parquet of a concat job named `name`
-// with the flat request for the setting `aggMemGB`. The parts come from one plan, so they share
-// a schema.
-concatFiles := func(name, files, aggMemGB) {
+// concatFiles returns the one file of `files`, or the out of `concatTpl` (:concat-parts), a concat
+// job named `name` that waits for the parts and is sized from the largest (concatRequestBytes).
+// The parts are produced in the caller's plan, so their sizes are unknown here. They come from
+// one plan, so they share a schema.
+concatFiles := func(concatTpl, name, files, aggMemGB) {
 	if len(files) == 1 {
 		return files[0]
 	}
-	wf := applyComputed(pt.workflow().name(name), flatRequestBytes(aggMemGB))
-	readConcat(wf, files, undefined).save("out.parquet")
-	return wf.run().getFile("out.parquet")
+	parts := {}
+	for i, f in files {
+		parts[format("%05d", i)] = f
+	}
+	return render.createEphemeral(concatTpl, {
+		name: name,
+		aggMemGB: aggMemGB,
+		parts: smart.createMapResource(parts)
+	}).output("out")
 }
 
 export {
@@ -337,6 +376,8 @@ export {
 	inputBytes: inputBytes,
 	requestBytes: requestBytes,
 	flatRequestBytes: flatRequestBytes,
+	concatRequestBytes: concatRequestBytes,
+	largestPartBytes: largestPartBytes,
 	bucketRequestBytes: bucketRequestBytes,
 	matrixJoinRequestBytes: matrixJoinRequestBytes,
 	knownFinishRequestBytes: knownFinishRequestBytes,

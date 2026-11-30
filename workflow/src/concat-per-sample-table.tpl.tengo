@@ -17,12 +17,13 @@ self.awaitState("InputsLocked")
 self.awaitState("tableData", "ResourceReady")
 
 self.body(func(inputs) {
-	wf := aggSizing.applyComputed(pt.workflow().name("ptabler concat per-sample table " + inputs.table),
-		aggSizing.flatRequestBytes(inputs.aggMemGB))
-
 	rmMap := inputs.tableData.inputs()
 	sampleKeys := maps.getKeys(rmMap)
-	aggSizing.readConcat(wf, maps.getValues(rmMap), "t", func(f, i) {
+	files := maps.getValues(rmMap)
+	wf := aggSizing.applyComputed(pt.workflow().name("ptabler concat per-sample table " + inputs.table),
+		aggSizing.concatRequestBytes(aggSizing.largestPartBytes(files), inputs.aggMemGB))
+
+	aggSizing.readConcat(wf, files, "t", func(f, i) {
 		key := json.decode(sampleKeys[i])
 		ll.assert(is_array(key) && len(key) == 1, "expected a [sampleId] key, got %v", sampleKeys[i])
 		return f.withColumns(pt.lit(string(key[0])).alias("sampleId"))

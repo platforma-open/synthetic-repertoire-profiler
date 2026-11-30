@@ -13,6 +13,15 @@ TestFlatRequest := func() {
 	test.isEqual(feats.hasBlobSize ? 16 * GiB : 33 * GiB, aggSizing.flatRequestBytes(32.5))
 }
 
+TestConcatRequest := func() {
+	// Without blob sizes: the flat request.
+	test.isEqual(16 * GiB, aggSizing.concatRequestBytes(undefined, undefined))
+	// 2 x (5 GiB + 10 x 245 MiB) is below the floor.
+	test.isEqual(16 * GiB, aggSizing.concatRequestBytes(245 * MiB, undefined))
+	// 2 x (5 GiB + 10 x 735 MiB)
+	test.isEqual(2 * (5 * GiB + 7350 * MiB), aggSizing.concatRequestBytes(735 * MiB, undefined))
+}
+
 TestBucketRequest := func() {
 	// 2 x (2 GiB + 1 MiB x 4000 + 6 x 256 GiB x 1/256)
 	test.isEqual(2 * (2 * GiB + 4000 * MiB + 6 * GiB), aggSizing.bucketRequestBytes(4000, 256 * GiB, 1, 256, undefined))

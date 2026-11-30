@@ -42,6 +42,7 @@ render := import("@platforma-sdk/workflow-tengo:render")
 assets := import("@platforma-sdk/workflow-tengo:assets")
 
 variantBucketTpl := assets.importTemplate(":variant-bucket")
+concatPartsTpl := assets.importTemplate(":concat-parts")
 
 self.defineOutputs("ntProperties", "aaProperties", "ntToAa", "parentNt", "parentAa", "ntLabels", "aaLabels")
 
@@ -148,7 +149,7 @@ self.body(func(inputs) {
 
 	// `table` names the concat job.
 	combine := func(table, files) {
-		return aggSizing.concatFiles("ptabler variant concat " + table, files, inputs.aggMemGB)
+		return aggSizing.concatFiles(concatPartsTpl, "ptabler variant concat " + table, files, inputs.aggMemGB)
 	}
 
 	return {

@@ -39,6 +39,7 @@ buckets := import(":aggregate-buckets")
 
 finishKnownTpl := assets.importTemplate(":finish-known")
 knownBucketTpl := assets.importTemplate(":known-bucket")
+concatPartsTpl := assets.importTemplate(":concat-parts")
 
 self.defineOutputs("knownLinkerNt", "knownLinkerAa", "ntDistance", "aaDistance", "knownNt", "knownAa", "knownAaToNt", "knownSynCount", "knownConvergence", "knownNtAll")
 
@@ -108,7 +109,7 @@ self.body(func(inputs) {
 		}
 		return {
 			links: links,
-			distance: aggSizing.concatFiles("ptabler known concat " + name + " distance", distances, inputs.aggMemGB)
+			distance: aggSizing.concatFiles(concatPartsTpl, "ptabler known concat " + name + " distance", distances, inputs.aggMemGB)
 		}
 	}
 
