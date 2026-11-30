@@ -694,12 +694,11 @@ self.body(func(inputs) {
 	}
 	frac := fracOf("totalReads")
 	molFrac := fracOf("totalMolecules")
-	// The aa gate drops its variants (see the -M flag above), so totalReads and totalMolecules —
-	// summed from the rows that survived — no longer contain them. Their own fractions need them
-	// back, because they ARE the numerator. Adding the counter to the total reconstructs the
-	// pre-gate denominator, so the number reads the same as it did before the gate started
-	// dropping. Every other fraction stays on the post-gate total, matching `readFraction` in
-	// the variants table.
+	// The aa gate drops its variants (see the -M flag above), so totalReads and totalMolecules,
+	// summed from the surviving rows, exclude them. The gate's own fractions need them in the
+	// denominator, because they are the numerator: the counter plus the total gives the pre-gate
+	// total. Every other fraction stays on the post-gate total, matching `readFraction` in the
+	// variants table.
 	aaGateFrac := func(numCol, totalCol) {
 		denom := pt.col(totalCol).cast("Long").plus(pt.col(numCol).cast("Long"))
 		return pt.when(denom.gt(pt.lit(0))).then(
