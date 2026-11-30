@@ -18,6 +18,7 @@
  * run with a forced bucket count compares against it and fails when it is missing.
  */
 import { SamplesAndDataBlockPointer } from "@platforma-open/milaboratories.samples-and-data";
+import type { BlockData } from "@platforma-open/milaboratories.synthetic-repertoire-profiler.model";
 import { TableBlockPointer } from "@platforma-open/milaboratories.table";
 import type { PColumnSpec, PFrameHandle, PTableHandle } from "@platforma-sdk/model";
 import { wrapOutputs } from "@platforma-sdk/model";
@@ -43,7 +44,7 @@ const REGIONS = [
   { name: "CDR3", length: 30 },
 ];
 // known_aa.tsv: K1-K4 occur in the reads, K5-K6 do not.
-const KNOWN_AA = {
+const KNOWN_AA: Partial<BlockData> = {
   knownAaColumns: [
     { header: "knownId", type: "String" },
     { header: "aaSequence", type: "String" },
@@ -55,7 +56,7 @@ const KNOWN_AA = {
   knownAaMetadataColumns: ["group", "score"],
 };
 // known_nt.tsv: N1-N4 occur in the reads, N5-N6 do not.
-const KNOWN_NT = {
+const KNOWN_NT: Partial<BlockData> = {
   knownNtColumns: [
     { header: "knownId", type: "String" },
     { header: "ntSequence", type: "String" },
@@ -69,7 +70,7 @@ const KNOWN_NT = {
 
 type Scenario = {
   name: string;
-  args: Record<string, unknown>;
+  args: Partial<BlockData>;
   // FASTQ file prefix: "" = base fixture, "umi_" = UMI fixture.
   fastqPrefix?: string;
   tagPattern?: string;
