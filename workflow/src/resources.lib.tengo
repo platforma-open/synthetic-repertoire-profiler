@@ -51,8 +51,12 @@ _FALLBACK_GIB := 16
 //   analyze      holds every distinct variant in memory until export, so it grows with the
 //                variant count, and the .mic size bounds that count. Smallest passing memory
 //                limit on reads that are all distinct: 7 GiB at 4M variants (0.31 GiB .mic),
-//                11 GiB at 8M (0.47 GiB), 18 GiB at 16M (0.94 GiB), so 4 GiB + 15 x .mic.
-//                Libraries with fewer distinct reads need less per GiB of .mic.
+//                11 GiB at 8M (0.47 GiB), 18 GiB at 16M (0.94 GiB), 35 GiB at 31M (1.88 GiB),
+//                70 to 84 GiB at 61M (3.75 GiB). Above a 32 GiB heap the JVM drops compressed
+//                object pointers and the need jumps: 31M fails at 38 and 40 GiB, passes at 42.
+//                All distinct is the most a .mic of that size can need. Libraries with fewer
+//                distinct reads need less per GiB of .mic: 25M reads with 2.5M distinct
+//                (0.54 GiB .mic) need 5 GiB.
 //                A known set adds heap for its matcher, whatever the sample. Need above the
 //                same run without one, per GiB of known-set TSV: 62 for an nt set (5M entries,
 //                1.1 GiB: 69 GiB) and 34 for an aa set alone. An nt set also builds the aa
@@ -66,9 +70,11 @@ _ROWS := [
 	{ step: "consensus", cpu: 8, memFloor: 28, memIntercept: 4, memSlope: 8 },
 
 	// Sized from the .mic analyze reads: the parsed one, or the consensus one on a UMI run.
-	// At least 2 x the need: on all-distinct reads (slope 32 >= 2 x 15) and of each known set
+	// The data term covers the all-distinct need above the compressed-pointer edge with about
+	// 1.15x to 1.2x headroom (6 + 24 x .mic: 52 GiB at 1.88 GiB, 97 GiB at 3.75 GiB); all distinct
+	// is the upper bound, so it takes no 2x margin. Each known-set term is 2 x its need
 	// (124 = 2 x 62, 69 >= 2 x 34). With both sets the larger term applies.
-	{ step: "analyze", cpu: 8, memFloor: 12, memIntercept: 8, memSlope: 32, extra: [
+	{ step: "analyze", cpu: 8, memFloor: 12, memIntercept: 6, memSlope: 24, extra: [
 		{ tag: KNOWN_NT_TAG, slope: 124 },
 		{ tag: KNOWN_AA_TAG, slope: 69 }
 	] }
