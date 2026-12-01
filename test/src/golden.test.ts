@@ -156,6 +156,13 @@ const SCENARIOS: Scenario[] = [
     knownNt: true,
     samples: ["s0", "s1", "s2", "s3"],
   },
+  {
+    // s4 holds one stop-codon aa variant on both parents, so its aa-variants table has that aa
+    // key on two rows. Stop and frame-shift variants kept, every nt table on.
+    name: "stop-two-parents",
+    args: { filterNonProductive: false, exportNt: true, exportNtStateMatrix: true },
+    samples: ["s1", "s2", "s3", "s4"],
+  },
 ];
 
 const RUNS: (Scenario & { title: string })[] = SCENARIOS.map((s) => ({ ...s, title: s.name }));

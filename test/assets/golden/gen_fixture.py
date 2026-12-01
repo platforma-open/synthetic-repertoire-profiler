@@ -21,11 +21,15 @@ Empty sample: s0 holds reads that match the tag pattern but carry a random seque
 place of a parent, so the sample yields no variant.
 Its id sorts before the other samples.
 
+Stop on two parents: s4 holds the stop-codon variant on both backgrounds (p1_stop30 and
+p2_stop30, same aa sequence), so its aa-variants table has one stop aa key on two rows, one
+per parent.
+
 Known aa set: a TSV of full-length aa sequences, four present in the reads, two absent.
 Known nt set: the same four variants and two absent ones as full-length nt sequences.
 
 usage: gen_fixture.py OUT_DIR [base|umi|known-aa|known-nt]
-  base     (default) parents.fasta and s{0,1,2,3}_R{1,2}.fastq.gz
+  base     (default) parents.fasta and s{0,1,2,3,4}_R{1,2}.fastq.gz
   umi      umi_s{1,2,3}_R{1,2}.fastq.gz
   known-aa known_aa.tsv
   known-nt known_nt.tsv
@@ -122,12 +126,16 @@ assert translate(V["p2_m20"]) == translate(V["p1_m20"]) and V["p2_m20"] != V["p1
 # A synonymous twin of p1_m5_m40: same aa, one extra synonymous change.
 V["p1_m5_m40_syn"] = synonymous(V["p1_m5_m40"], 10, random.Random("f"))
 assert translate(V["p1_m5_m40_syn"]) == translate(V["p1_m5_m40"])
+# The stop variant on the P2 background: same aa as p1_stop30, other nt.
+V["p2_stop30"] = stop(P2, 30)
+assert translate(V["p2_stop30"]) == translate(V["p1_stop30"]) and V["p2_stop30"] != V["p1_stop30"]
 
 SAMPLES = {
     "s1": {"p1_parent": 6, "p1_m5": 5, "p1_m5_m40": 4, "p1_m5_m40_syn": 2, "p1_m20": 3, "p1_stop30": 2},
     "s2": {"p2_parent": 7, "p2_m20": 4, "p2_m70": 3, "p1_m5": 2, "p1_fs50": 2, "p1_m60_m61": 5},
     "s3": {"p1_parent": 3, "p2_parent": 3, "p1_m20": 2, "p2_m20": 2, "p1_m60_m61": 1, "p1_m5_m40": 6,
            "p1_stop30": 3},
+    "s4": {"p1_parent": 2, "p2_parent": 2, "p1_stop30": 3, "p2_stop30": 2},
 }
 
 
