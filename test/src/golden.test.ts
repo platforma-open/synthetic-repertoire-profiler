@@ -14,7 +14,7 @@
  * Regenerate, in test/: UPDATE_GOLDEN=1 pnpm test (the root script runs turbo, which drops
  * variables turbo.json does not list). Goldens are gzipped JSON. Regenerate only from a build
  * whose output is known to be right, and review the diff of the unzipped files. Only a scenario's unforced run writes its golden; a
- * run with a forced bucket count compares against it and fails when it is missing.
+ * run with a forced bucket or heat map chunk count compares against it and fails when it is missing.
  */
 import { SamplesAndDataBlockPointer } from "@platforma-open/milaboratories.samples-and-data";
 import type { BlockData } from "@platforma-open/milaboratories.synthetic-repertoire-profiler.model";
@@ -83,6 +83,9 @@ type Scenario = {
   // Forces the bucket count of the variant aggregate, the known-set aggregate and the
   // state-matrix dedup; the golden stays the scenario's own.
   aggBuckets?: number;
+  // Forces the chunk count of the composition heat maps (one chunk per run of consecutive
+  // samples, then a final sum); the golden stays the scenario's own.
+  heatmapChunks?: number;
 };
 
 // Each scenario overrides the block defaults and has a golden of its own.
@@ -173,6 +176,21 @@ for (const [name, aggBuckets] of [
   if (s === undefined) throw new Error(`no scenario named ${name}`);
   RUNS.push({ ...s, aggBuckets, title: `${name} K=${aggBuckets}` });
 }
+// The fixture is small enough that the heat map is always one job; these runs force chunk jobs
+// and the final sum. C = sample count is the largest count with no empty chunk. `defaults` sums
+// aa reads, `nt-unfiltered` also nt, `umi` also molecule counts, and `empty-sample` at C=4 has a
+// chunk of one sample with no composition rows.
+for (const [name, heatmapChunks] of [
+  ["defaults", 2],
+  ["defaults", 3],
+  ["nt-unfiltered", 3],
+  ["umi", 3],
+  ["empty-sample", 4],
+] as const) {
+  const s = SCENARIOS.find((x) => x.name === name);
+  if (s === undefined) throw new Error(`no scenario named ${name}`);
+  RUNS.push({ ...s, heatmapChunks, title: `${name} C=${heatmapChunks}` });
+}
 
 const SAMPLES = ["s1", "s2", "s3"] as const;
 const sampleId = (s: string) => `GOLDEN${s.toUpperCase()}`.padEnd(24, "A");
@@ -195,8 +213,9 @@ blockTest.for(RUNS)(
   { timeout: 1_800_000 },
   async (scenario, { rawPrj, ml, helpers, tmpFolder, expect }) => {
     const EXPECTED = path.join(ASSETS, `${scenario.name}.json.gz`);
-    // A forced bucket count must reproduce the scenario's golden, so it never writes one.
-    if (scenario.aggBuckets !== undefined && !existsSync(EXPECTED))
+    // A forced bucket or chunk count must reproduce the scenario's golden, so it never writes one.
+    const forced = scenario.aggBuckets !== undefined || scenario.heatmapChunks !== undefined;
+    if (forced && !existsSync(EXPECTED))
       throw new Error(`no golden at ${EXPECTED}; the unforced ${scenario.name} run writes it`);
     const sndId = await rawPrj.addBlock("Samples & Data", SamplesAndDataBlockPointer);
     const apId = await rawPrj.addBlock(
@@ -261,6 +280,7 @@ blockTest.for(RUNS)(
         ...knownAa,
         ...knownNt,
         aggBuckets: scenario.aggBuckets,
+        heatmapChunks: scenario.heatmapChunks,
         ...scenario.args,
       },
     });
@@ -311,7 +331,7 @@ blockTest.for(RUNS)(
 
     // Only an unforced run writes the golden: in update mode it rewrites it (RUNS lists the
     // unforced runs first), and otherwise it writes a missing one and fails, for review.
-    if (scenario.aggBuckets === undefined && (UPDATE || !existsSync(EXPECTED))) {
+    if (!forced && (UPDATE || !existsSync(EXPECTED))) {
       writeFileSync(
         EXPECTED,
         gzipSync(Buffer.from(`${JSON.stringify(actual, null, 1)}\n`), { level: 9 }),

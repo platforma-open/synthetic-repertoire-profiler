@@ -79,7 +79,8 @@ self.body(func(inputs) {
 		cells.withColumns(freqCols...).save("stateHeatmap.parquet")
 	}
 
-	chunks := aggSizing.heatmapChunks(files)
+	// heatmapChunks: test-only chunk count; absent = split by input size.
+	chunks := aggSizing.heatmapChunks(files, inputs.heatmapChunks)
 	if len(chunks) == 1 {
 		// Sized by sample count (heatmap step) or by input, whichever is larger: the job holds
 		// every per-sample composition row, so a library of many parents outgrows the sample rule.

@@ -130,3 +130,13 @@ TestChunkBySizeGivesAnOversizedItemItsOwnRun := func() {
 TestChunkBySizeKeepsEverythingInOneRunUnderTarget := func() {
 	test.isEqual([[0, 1, 2]], aggSizing.chunkBySize([0, 1, 2], [1, 1, 1], 512 * MiB))
 }
+
+TestChunkByCountSplitsIntoEvenConsecutiveRuns := func() {
+	test.isEqual([["a", "b"], ["c", "d"], ["e"]], aggSizing.chunkByCount(["a", "b", "c", "d", "e"], 3))
+	test.isEqual([[0], [1], [2]], aggSizing.chunkByCount([0, 1, 2], 3))
+	test.isEqual([[0, 1, 2]], aggSizing.chunkByCount([0, 1, 2], 1))
+}
+
+TestHeatmapChunksForcedCountOverridesSizes := func() {
+	test.isEqual([[0, 1], [2]], aggSizing.heatmapChunks([0, 1, 2], 2))
+}

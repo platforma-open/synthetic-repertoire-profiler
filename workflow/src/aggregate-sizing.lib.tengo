@@ -298,9 +298,32 @@ chunkBySize := func(items, sizes, target) {
 	return chunks
 }
 
+// chunkByCount splits `items` into `n` runs of consecutive items whose lengths differ by at
+// most one, longer runs first; 1 <= n <= len(items).
+chunkByCount := func(items, n) {
+	ll.assert(n >= 1 && n <= len(items), "chunk count must be from 1 to %d, got %v", len(items), n)
+	chunks := []
+	start := 0
+	for i := 0; i < n; i++ {
+		size := len(items) / n
+		if i < len(items) % n {
+			size += 1
+		}
+		chunks = append(chunks, items[start:start + size])
+		start += size
+	}
+	return chunks
+}
+
 // heatmapChunks returns `files` split into runs of consecutive files of at most
-// HEATMAP_CHUNK_BYTES each, or [files] on a backend without blob sizes.
-heatmapChunks := func(files) {
+// HEATMAP_CHUNK_BYTES each, or [files] on a backend without blob sizes. Test-only `forced`
+// (optional) sets the number of runs instead: an integer from 1 to the file count.
+heatmapChunks := func(files, ...forced) {
+	if len(forced) > 0 && !is_undefined(forced[0]) {
+		n := int(forced[0])
+		ll.assert(float(n) == float(forced[0]), "heatmapChunks must be an integer, got %v", forced[0])
+		return chunkByCount(files, n)
+	}
 	if !feats.hasBlobSize {
 		return [files]
 	}
@@ -384,6 +407,7 @@ export {
 	applyStepOrInput: applyStepOrInput,
 	applyInput: applyInput,
 	chunkBySize: chunkBySize,
+	chunkByCount: chunkByCount,
 	heatmapChunks: heatmapChunks,
 	HEATMAP_CHUNK_SLOPE: HEATMAP_CHUNK_SLOPE,
 	HEATMAP_FINAL_SLOPE: HEATMAP_FINAL_SLOPE,

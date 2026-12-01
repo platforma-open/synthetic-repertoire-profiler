@@ -856,7 +856,8 @@ wf.body(func(args) {
 			aggMemGB: aggMemGB,
 			level: level,
 			compositionData: compositionData,
-			hasUmi: hasUmi
+			hasUmi: hasUmi,
+			heatmapChunks: args.heatmapChunks
 		})
 		hmCols := xsv.importFile(
 			hmRun.output("stateHeatmap"),
