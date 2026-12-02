@@ -22,8 +22,8 @@ place of a parent, so the sample yields no variant.
 Its id sorts before the other samples.
 
 Stop on two parents: s4 holds the stop-codon variant on both backgrounds (p1_stop30 and
-p2_stop30, same aa sequence), so its aa-variants table has one stop aa key on two rows, one
-per parent.
+p2_stop30, same aa sequence). mitool writes that aa key on one aa-variants row, with both nt
+variants carrying it.
 
 Known aa set: a TSV of full-length aa sequences, four present in the reads, two absent.
 Known nt set: the same four variants and two absent ones as full-length nt sequences.

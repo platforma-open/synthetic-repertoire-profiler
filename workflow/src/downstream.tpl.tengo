@@ -584,8 +584,8 @@ self.body(func(inputs) {
 
 	fs := pt.col("frameShift").cast("String").strToUpper().eq("TRUE")
 	// Stop codon: an in-frame nt variant whose aa translation carries a `*`. Frame-
-	// shifted variants have no aa key, so the two counters never overlap. One row per
-	// aa key (an aa key can repeat across parents), so the join keeps one row per nt variant.
+	// shifted variants have no aa key, so the two counters never overlap. mitool writes one
+	// row per aa key; the group-by keeps the join at one row per nt variant regardless.
 	stopAaKeys := adf.
 		filter(pt.col("aaSequence").cast("String").strContains("*", { literal: true })).
 		groupBy("aaVariantKey").agg(pt.col("aaVariantKey").count().alias("_n")).
