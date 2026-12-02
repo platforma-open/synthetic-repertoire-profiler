@@ -1,0 +1,31 @@
+// Concat of the parts of one cross-sample table (ephemeral); see aggregate-sizing concatFiles.
+//
+// Waits for every part, so the job is sized from the largest part's blob size
+// (concatRequestBytes). `parts` maps zero-padded indices to the parts, so the sorted keys keep
+// the caller's order.
+
+self := import("@platforma-sdk/workflow-tengo:tpl")
+maps := import("@platforma-sdk/workflow-tengo:maps")
+pt := import("@platforma-sdk/workflow-tengo:pt")
+aggSizing := import(":aggregate-sizing")
+
+self.defineOutputs("out")
+
+self.awaitState("InputsLocked")
+self.awaitState("parts", "ResourceReady")
+self.awaitState("parts", { wildcard: "*" }, "ResourceReady")
+
+self.body(func(inputs) {
+	// A map resource arrives as a plain map of its values.
+	partMap := inputs.parts
+	files := []
+	for k in maps.getKeys(partMap) {
+		files = append(files, partMap[k])
+	}
+	wf := aggSizing.applyComputed(pt.workflow().name(inputs.name),
+		aggSizing.concatRequestBytes(aggSizing.largestPartBytes(files), inputs.aggMemGB))
+	aggSizing.readConcat(wf, files, undefined).save("out.parquet")
+	return {
+		out: wf.run().getFile("out.parquet")
+	}
+})

@@ -1,0 +1,103 @@
+// One bucket job of the known-set aggregate (ephemeral); see aggregate-known.
+//
+// `data` is the per-sample map the job reads. kind:
+//   "links"        a variant-key bucket (`prefixes`): writes the bucket's (known key, variant
+//                  key, id) links and its distance rows.
+//   "totals"       a known-key bucket (`first`, `second`): sums the per-sample known abundance
+//                  tables.
+//   "convergence"  a known-key bucket: averages the per-sample convergence tables, one row per
+//                  known aa key of the bucket (designed entries, not variants).
+// `level` names the job and picks the columns of a "links" job. An output the job does not write
+// is a null resource.
+
+self := import("@platforma-sdk/workflow-tengo:tpl")
+ll := import("@platforma-sdk/workflow-tengo:ll")
+maps := import("@platforma-sdk/workflow-tengo:maps")
+pt := import("@platforma-sdk/workflow-tengo:pt")
+smart := import("@platforma-sdk/workflow-tengo:smart")
+aggSizing := import(":aggregate-sizing")
+buckets := import(":aggregate-buckets")
+variantLabel := import(":variant-label")
+
+self.defineOutputs("links", "distance", "out")
+
+self.awaitState("InputsLocked")
+self.awaitState("data", "ResourceReady")
+
+// Columns of a "links" job by level: the variant key, the known-entry id and the distance to the
+// nearest known entry.
+LINK_COLS := {
+	nt: { key: "variantKey", id: "knownNtKey", distance: "nMutationsToKnown" },
+	aa: { key: "aaVariantKey", id: "knownAaKey", distance: "aaMutationsToKnown" }
+}
+
+self.body(func(inputs) {
+	kind := inputs.kind
+	wf := aggSizing.applyComputed(pt.workflow().name("ptabler known " + kind + " " + inputs.level), inputs.requestBytes)
+
+	// Every sample's rows of the bucket.
+	rows := func(keep) {
+		return aggSizing.readConcat(wf, maps.getValues(inputs.data.inputs()), "in").filter(keep)
+	}
+
+	result := {
+		links: smart.createNullResource(),
+		distance: smart.createNullResource(),
+		out: smart.createNullResource()
+	}
+
+	if kind == "links" {
+		cols := LINK_COLS[inputs.level]
+		ll.assert(!is_undefined(cols), "unknown level %v", inputs.level)
+		keyCol := cols.key
+		// The rows that carry a known key: ASSIGNED ones on nt, ones with a known aa id on aa.
+		matched := inputs.level == "nt" ?
+			pt.col("assignStatus").cast("String").eq("ASSIGNED") :
+			variantLabel.nonEmpty(cols.id)
+		all := rows(buckets.keyPredicate(keyCol, inputs.prefixes, inputs.catchAll))
+		all.filter(matched).
+			groupBy(keyCol).
+			agg(
+				pt.col("knownKey").first().alias("knownKey"),
+				pt.col(cols.id).cast("String").first().alias("label")
+			).
+			select(pt.col("knownKey"), pt.col(keyCol).alias("variantKey"), pt.col("label")).
+			save("links.parquet")
+		// Under export-only-matched the distance table keeps only the matched variants, the
+		// ones the export keeps.
+		all.filter(inputs.exportOnlyKnown ? matched : variantLabel.nonEmpty(cols.distance)).
+			groupBy(keyCol).
+			agg(pt.col(cols.distance).cast("Int").first().alias("distance")).
+			select(pt.col(keyCol).alias("variantKey"), pt.col("distance")).
+			save("distance.parquet")
+		run := wf.run()
+		result.links = run.getFile("links.parquet")
+		result.distance = run.getFile("distance.parquet")
+		return result
+	}
+
+	keep := buckets.knownKeyPredicate("knownKey", { first: inputs.first, second: inputs.second }, inputs.catchAll)
+	if kind == "totals" {
+		// One row per known key the sample detected.
+		aggs := [
+			pt.col("knownVariantReadCount").cast("Long").sum().alias("readCountTotal"),
+			pt.col("knownVariantReadCount").count().alias("sampleCount")
+		]
+		if inputs.hasUmi {
+			aggs = append(aggs, pt.col("knownVariantMoleculeCount").cast("Long").sum().alias("moleculeCountTotal"))
+		}
+		rows(keep).groupBy("knownKey").agg(aggs...).save("totals.parquet")
+		result.out = wf.run().getFile("totals.parquet")
+	} else {
+		ll.assert(kind == "convergence", "unknown kind %v", kind)
+		rows(keep).
+			groupBy("knownKey").
+			agg(
+				pt.col("stdDev").cast("Double").mean().alias("convStdDev"),
+				pt.col("cv").cast("Double").mean().alias("convCV")
+			).
+			save("convergence.parquet")
+		result.out = wf.run().getFile("convergence.parquet")
+	}
+	return result
+})

@@ -569,9 +569,15 @@ export type BlockData = {
   // it. Separate from perProcessMemGB: those steps are variant-keyed, so they grow
   // with the repertoire rather than with one sample. The steps size themselves from
   // their input; this applies only on a backend that cannot report input sizes,
-  // where it raises their flat 16 GiB grant.
+  // where most are sized from the sample count (at least 16 GiB) and it sets a floor.
   aggregationMemGB?: number;
   perProcessCPUs?: number;
+  /** Test-only: forces the bucket count of the variant aggregate, the known-set aggregate and the
+   * state-matrix dedup (power of two, 1 to 256). No UI. */
+  aggBuckets?: number;
+  /** Test-only: forces the number of chunk jobs of the composition heat maps (integer, 1 to the
+   * sample count; the workflow checks the upper bound). No UI. */
+  heatmapChunks?: number;
 
   // Preview run. `full` suppresses limitInput in args, so leaving preview
   // reproduces the unlimited recipe exactly.
@@ -667,6 +673,11 @@ export type BlockArgs = {
   perProcessMemGB?: number;
   aggregationMemGB?: number;
   perProcessCPUs?: number;
+  // Test-only bucket count for the variant aggregate, the known-set aggregate and the
+  // state-matrix dedup. Absent = sized from the input.
+  aggBuckets?: number;
+  // Test-only chunk count of the composition heat maps. Absent = split by input size.
+  heatmapChunks?: number;
   limitInput?: number; // → mitool parse -n. Absent = full run.
   traceLabel: string;
 };
@@ -1477,6 +1488,22 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       throw new Error("Aggregation memory must be at least 1 GB.");
     if (data.perProcessCPUs !== undefined && data.perProcessCPUs < 1)
       throw new Error("CPUs per process must be at least 1.");
+    // The workflow's bucket planner accepts only these values.
+    if (
+      data.aggBuckets !== undefined &&
+      !(
+        Number.isInteger(data.aggBuckets) &&
+        data.aggBuckets >= 1 &&
+        data.aggBuckets <= 256 &&
+        (data.aggBuckets & (data.aggBuckets - 1)) === 0
+      )
+    )
+      throw new Error("Aggregate bucket count must be a power of two from 1 to 256.");
+    if (
+      data.heatmapChunks !== undefined &&
+      !(Number.isInteger(data.heatmapChunks) && data.heatmapChunks >= 1)
+    )
+      throw new Error("Heat map chunk count must be a positive integer.");
 
     // The cap is required: a preview with no number is a full run mislabelled,
     // and the more expensive of the two readings.
@@ -1629,6 +1656,8 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       perProcessMemGB: data.perProcessMemGB,
       aggregationMemGB: data.aggregationMemGB,
       perProcessCPUs: data.perProcessCPUs,
+      aggBuckets: data.aggBuckets,
+      heatmapChunks: data.heatmapChunks,
       limitInput,
       // The dataset name is already in the inherited upstream trace.
       traceLabel: data.customBlockLabel || DEFAULT_BLOCK_LABEL,

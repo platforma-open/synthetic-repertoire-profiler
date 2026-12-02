@@ -1,0 +1,162 @@
+// Last stage of the known-set aggregate (ephemeral), one invocation per level; see
+// aggregate-known.
+//
+// `links` holds one parquet per variant-key bucket, [knownKey, variantKey, label], one row per
+// matched variant; `totals` one per known-key bucket, [knownKey] -> totals over samples;
+// `convergence` (level "aa") one per known-key bucket, [knownKey] -> mean synonymous spread. The
+// job holds them, and they follow the designed set, not the sample count.
+//
+// A known entry's sequence is the sequence of its matched variant (budget 0). Level "aa" takes
+// it from `aaProperties`, the aa property table of the variant aggregate, [variantKey,
+// sequence, ...], which streams through a join with the links. Level "nt" takes it from the
+// designed nt table: at budget 0 a matched variant's sequence is the designed sequence of its
+// known key.
+//
+// level "aa" also writes the tables built from the designed set alone and the convergence means
+// of the matched known aa; level "nt" writes the table of every designed nt entry. The outputs of
+// the other level are null resources; level "nt" gets null `aaProperties` and `designedAa` and
+// an empty `convergence`.
+// No trailing sort: xsv.importFile sorts by axes.
+
+self := import("@platforma-sdk/workflow-tengo:tpl")
+ll := import("@platforma-sdk/workflow-tengo:ll")
+maps := import("@platforma-sdk/workflow-tengo:maps")
+pt := import("@platforma-sdk/workflow-tengo:pt")
+smart := import("@platforma-sdk/workflow-tengo:smart")
+aggSizing := import(":aggregate-sizing")
+variantLabel := import(":variant-label")
+
+self.defineOutputs("linker", "known", "knownNtAll", "knownAaToNt", "knownSynCount", "knownConvergence")
+
+self.awaitState("InputsLocked")
+self.awaitState("links", "ResourceReady")
+self.awaitState("links", { wildcard: "*" }, "ResourceReady")
+self.awaitState("totals", "ResourceReady")
+self.awaitState("totals", { wildcard: "*" }, "ResourceReady")
+self.awaitState("convergence", "ResourceReady")
+self.awaitState("convergence", { wildcard: "*" }, "ResourceReady")
+self.awaitState("aaProperties", "ResourceReady")
+self.awaitState("designedNt", "ResourceReady")
+self.awaitState("designedAa", "ResourceReady")
+
+self.body(func(inputs) {
+	level := inputs.level
+	ll.assert(level == "nt" || level == "aa", "unknown level %v", level)
+	hasUmi := !is_undefined(inputs.hasUmi) && inputs.hasUmi
+	// A map resource arrives as a plain map of its values.
+	linkMap := inputs.links
+	totalsMap := inputs.totals
+
+	heldBytes := aggSizing.inputBytes(linkMap, totalsMap, inputs.convergence)
+	designedBytes := aggSizing.inputBytes(level == "aa" ? [inputs.designedNt, inputs.designedAa] : [inputs.designedNt])
+	wf := aggSizing.applyComputed(pt.workflow().name("ptabler known finish " + level),
+		aggSizing.knownFinishRequestBytes(heldBytes, designedBytes, inputs.aggMemGB))
+
+	// inferSchema:false -> every column String, so an empty table reads like a populated one.
+	tsv := func(file, id) {
+		return wf.frame({ file: file, xsvType: "tsv" }, { id: id, inferSchema: false })
+	}
+	links := aggSizing.readConcat(wf, maps.getValues(linkMap), "links")
+	totals := aggSizing.readConcat(wf, maps.getValues(totalsMap), "totals")
+
+	knownSelect := func() {
+		cols := [pt.col("knownKey"), pt.col("label"), pt.col("sequence")]
+		if hasUmi {
+			cols = append(cols, pt.col("moleculeCountTotal"))
+		}
+		return append(cols, pt.col("readCountTotal"), pt.col("sampleCount"))
+	}
+
+	links.
+		select(pt.col("knownKey"), pt.col("variantKey").alias(level + "Key"), pt.lit(1).alias("link")).
+		save("linker.parquet")
+
+	sequences := undefined
+	designedNtKeyed := undefined
+	if level == "nt" {
+		// Every designed nt entry by known key; the same sequence listed twice is one entry.
+		designedNtKeyed = tsv(inputs.designedNt, "designedNt").
+			select(pt.col("knownNtId"), pt.col("ntSequence")).
+			withColumns(variantLabel.seqHash("ntSequence").alias("knownKey")).
+			groupBy("knownKey").
+			agg(
+				pt.col("knownNtId").first().alias("label"),
+				pt.col("ntSequence").first().alias("sequence")
+			)
+		sequences = designedNtKeyed.select(pt.col("knownKey"), pt.col("sequence"))
+	} else {
+		sequences = wf.frame({ file: inputs.aaProperties, xsvType: "parquet" }, { id: "sequences" }).
+			select(pt.col("variantKey"), pt.col("sequence")).
+			join(links.select(pt.col("knownKey"), pt.col("variantKey")), { how: "inner", on: ["variantKey"] }).
+			groupBy("knownKey").
+			agg(pt.col("sequence").first().alias("sequence"))
+	}
+	labels := links.groupBy("knownKey").agg(pt.col("label").first().alias("label"))
+
+	// One row per known entry with reads: id, sequence and the totals over samples.
+	totals.
+		join(labels, { how: "left", on: ["knownKey"] }).
+		join(sequences, { how: "left", on: ["knownKey"] }).
+		select(knownSelect()...).
+		save("known.parquet")
+
+	result := {
+		knownNtAll: smart.createNullResource(),
+		knownAaToNt: smart.createNullResource(),
+		knownSynCount: smart.createNullResource(),
+		knownConvergence: smart.createNullResource()
+	}
+	if level == "nt" {
+		// Every designed nt entry, with the totals where it was detected and nulls elsewhere.
+		designedNtKeyed.
+			join(totals, { how: "left", on: ["knownKey"] }).
+			select(knownSelect()...).
+			save("knownNtAll.parquet")
+	} else {
+		// Each designed nt entry and its translated aa group. mitool's `knownAaKey` joins the
+		// two designed tables; both sides are re-keyed with the hash of their sequence.
+		aaToNt := tsv(inputs.designedNt, "designedNt").
+			select(pt.col("ntSequence"), pt.col("knownAaKey")).
+			join(
+				tsv(inputs.designedAa, "designedAa").select(pt.col("knownAaId").alias("knownAaKey"), pt.col("aaSequence")),
+				{ how: "inner", on: ["knownAaKey"] }
+			).
+			withColumns(
+				variantLabel.seqHash("ntSequence").alias("knownKeyNt"),
+				variantLabel.seqHash("aaSequence").alias("knownKeyAa")
+			).
+			groupBy("knownKeyAa", "knownKeyNt").
+			agg(pt.col("knownKeyAa").count().alias("_n"))
+		aaToNt.
+			select(pt.col("knownKeyAa"), pt.col("knownKeyNt"), pt.lit(1).alias("link")).
+			save("knownAaToNt.parquet")
+
+		// Designed nt members per known aa, for the matched known aa only. aaToNt holds each
+		// pair once, so the member count is a row count.
+		matchedKeys := labels.select(pt.col("knownKey"))
+		aaToNt.
+			groupBy("knownKeyAa").
+			agg(pt.col("knownKeyNt").count().alias("declaredMemberCount")).
+			select(pt.col("knownKeyAa").alias("knownKey"), pt.col("declaredMemberCount")).
+			join(matchedKeys, { how: "inner", on: ["knownKey"] }).
+			save("knownSynCount.parquet")
+
+		// The bucket means of the matched known aa. The mean is per known key, so keeping the
+		// matched keys after it gives the mean over their rows alone.
+		aggSizing.readConcat(wf, maps.getValues(inputs.convergence), "convergence").
+			join(matchedKeys, { how: "inner", on: ["knownKey"] }).
+			save("knownConvergence.parquet")
+	}
+
+	run := wf.run()
+	result.linker = run.getFile("linker.parquet")
+	result.known = run.getFile("known.parquet")
+	if level == "nt" {
+		result.knownNtAll = run.getFile("knownNtAll.parquet")
+	} else {
+		result.knownAaToNt = run.getFile("knownAaToNt.parquet")
+		result.knownSynCount = run.getFile("knownSynCount.parquet")
+		result.knownConvergence = run.getFile("knownConvergence.parquet")
+	}
+	return result
+})

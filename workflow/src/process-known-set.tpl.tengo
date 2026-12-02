@@ -2,18 +2,16 @@
 // level has a known file AND ≥1 metadata column was mapped.
 //
 // Reads the known TSV, hashes the user-selected Sequence column into the
-// knownVariantKey (the SAME hash params as the variant side in aggregate-known,
-// so metadata joins the known linker by exact-match key at budget 0), keeps the
-// selected metadata columns, dedups by key, and emits:
+// knownVariantKey (variant-label's seqHash, as on the variant side, so metadata
+// joins the known linker by exact-match key at budget 0), keeps the selected
+// metadata columns, dedups by key, and emits:
 //   metadata.tsv  [knownKey] -> <one column per mapped metadata field>
 //
 // The TSV holds the whole DESIGNED set. Metadata is inner-joined against the
 // assigned (matched) known keys, so it covers exactly the matched entries and
 // the matched-only export overlay carries no phantom metadata rows. The combined
 // block-local NT table lists all designed entries (matched + undetected); its
-// undetected rows simply show blank metadata cells (a sparse pcolumn on the
-// known axis), which is fine — the former unmatched listing showed no metadata
-// either.
+// undetected rows show blank metadata cells (a sparse pcolumn on the known axis).
 //
 // The metadata column set is user-mapped (dynamic), so the pt selection is built
 // from the descriptors. Column ids are sanitized headers — main.tpl rebuilds the
@@ -22,8 +20,8 @@
 self := import("@platforma-sdk/workflow-tengo:tpl")
 ll := import("@platforma-sdk/workflow-tengo:ll")
 pt := import("@platforma-sdk/workflow-tengo:pt")
-units := import("@platforma-sdk/workflow-tengo:units")
 strings := import("@platforma-sdk/workflow-tengo:strings")
+variantLabel := import(":variant-label")
 
 self.defineOutputs("metadata")
 
@@ -36,11 +34,12 @@ self.body(func(inputs) {
 	metaCols := inputs.metadataColumns // [{header, type}]
 	ll.assert(len(metaCols) > 0, "process-known-set: no metadata columns mapped")
 
-	wf := pt.workflow().mem(2 * units.GiB).cpu(1)
+	// Need is 0.35 GiB + 0.3 GiB per million known rows; pt sizes it from the file.
+	wf := pt.workflow().name("ptabler known set").cpu(1)
 
 	frame := wf.frame({ file: inputs.knownFile, xsvType: "tsv" }, { id: "known" })
 
-	keyExpr := pt.col(seqCol).hash("sha256", "base64_alphanumeric", 120).alias("knownKey")
+	keyExpr := variantLabel.seqHash(seqCol).alias("knownKey")
 
 	selects := [keyExpr]
 	aggs := []
@@ -57,7 +56,7 @@ self.body(func(inputs) {
 		groupBy("knownKey").
 		agg(aggs...)
 
-	assignedKeys := wf.frame({ file: inputs.assignedKeysFile, xsvType: "tsv" }, { id: "assigned" }).
+	assignedKeys := wf.frame({ file: inputs.assignedKeysFile, xsvType: "parquet" }, { id: "assigned" }).
 		select(pt.col("knownKey")).
 		groupBy("knownKey").
 		agg(pt.col("knownKey").first().alias("_present"))

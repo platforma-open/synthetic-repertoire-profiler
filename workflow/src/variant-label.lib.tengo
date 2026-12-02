@@ -5,17 +5,37 @@
 // uppercase → "V-XXXXX". Collisions on the 5-char prefix get a rank suffix
 // "V-XXXXX-N", ranked deterministically by the hash. Must be computed
 // cross-sample so a variant's label is stable across the run.
+//
+// The same hash of a sequence is the known-variant key: every table that carries a known key
+// computes it with seqHash, so the keys join.
 
-addVariantLabelColumnsPt := func(df, hashCol, variantLabelCol, pt) {
+pt := import("@platforma-sdk/workflow-tengo:pt")
+
+// seqHash returns the hash of the sequence in `col`.
+seqHash := func(col) {
+	return pt.col(col).hash("sha256", "base64_alphanumeric", 120)
+}
+
+// nonEmpty selects the rows where `col`, read as a string, is neither null nor empty.
+nonEmpty := func(col) {
+	return pt.col(col).cast("String").fillNull("").strLenChars().gt(pt.lit(0))
+}
+
+// labelPrefixExpr returns the label prefix of `hashCol`: digits removed, first 5 chars,
+// uppercase. The label and the label bucket both use it, so a prefix never spans two buckets.
+labelPrefixExpr := func(hashCol) {
+	return pt.col(hashCol).
+		strReplace("\\d", "", { replaceAll: true }).
+		strSlice(0, 5).
+		strToUpper()
+}
+
+addVariantLabelColumnsPt := func(df, hashCol, variantLabelCol) {
 	prefixTempCol := variantLabelCol + "_prefix_temp"
 	rankTempCol := variantLabelCol + "_rank_temp"
 
 	df = df.withColumns(
-		pt.col(hashCol).
-			strReplace("\\d", "", { replaceAll: true }).
-			strSlice(0, 5).
-			strToUpper().
-			alias(prefixTempCol)
+		labelPrefixExpr(hashCol).alias(prefixTempCol)
 	)
 
 	df = df.withColumns(
@@ -35,5 +55,8 @@ addVariantLabelColumnsPt := func(df, hashCol, variantLabelCol, pt) {
 }
 
 export {
+	seqHash: seqHash,
+	nonEmpty: nonEmpty,
+	labelPrefixExpr: labelPrefixExpr,
 	addVariantLabelColumnsPt: addVariantLabelColumnsPt
 }

@@ -17,16 +17,11 @@ assets := import("@platforma-sdk/workflow-tengo:assets")
 render := import("@platforma-sdk/workflow-tengo:render")
 maps := import("@platforma-sdk/workflow-tengo:maps")
 pcolumn := import("@platforma-sdk/workflow-tengo:pframes.pcolumn")
-smChunks := import(":state-matrix-chunks")
 
 json := import("json")
 
 // Outputs produced by downstream.tpl and passed straight through.
-passthroughNames := ["variantsTsv", "aaVariantsTsv", "regionAnnotationTsv", "qcJson", "reports", "paramsJson", "ntAbundance", "aaAbundance", "knownNtAbundance", "knownAaAbundance", "aaConvergence", "knownDesignedNt", "knownDesignedAa", "qcRow", "ntMutationHistogram", "aaMutationHistogram", "aaStateComposition", "ntStateComposition", "aaParentResiduesTsv", "ntParentResiduesTsv", "parentsTsv"]
-for chunkKey in smChunks.keys() {
-	passthroughNames = append(passthroughNames, smChunks.outputName("aa", chunkKey))
-	passthroughNames = append(passthroughNames, smChunks.outputName("nt", chunkKey))
-}
+passthroughNames := ["regionAnnotationTsv", "qcJson", "reports", "paramsJson", "ntAbundance", "aaAbundance", "knownNtAbundance", "knownAaAbundance", "aaConvergence", "knownDesignedNt", "knownDesignedAa", "qcRow", "ntMutationHistogram", "aaMutationHistogram", "aaStateComposition", "ntStateComposition", "aaParentResiduesTsv", "ntParentResiduesTsv", "parentsTsv", "aaStateMatrix", "ntStateMatrix", "ntKeys", "ntWide", "aaKeys", "aaWide", "ntKnownKeys", "aaKnownKeys"]
 
 outputNames := ["parsedMic", "stepLogs"]
 for n in passthroughNames { outputNames = append(outputNames, n) }
@@ -49,44 +44,11 @@ self.body(func(inputs) {
 	parts := params.patternParts
 	umi := params.umi
 	hasUmi := !is_undefined(umi)
-	// Export-only-matched: when true, the per-sample abundance + state-matrix files
-	// that feed the exported `variants` frame are restricted to variants that
-	// matched a known entry (nt: assignStatus == ASSIGNED; aa: has knownAaKey). The
-	// known-overlay / QC computations below read the FULL variant set regardless.
-	exportOnlyKnown := !is_undefined(params.exportOnlyKnown) && params.exportOnlyKnown
-	parentFastaStr := params.parentFastaStr
-	parentFile := params.parentFile
-	// Regions overlay for mitool: either a JSON string (manual schemes, written to
-	// file here) or a precomputed file resource (vdjAutoDetect — built once upstream).
-	parentRegionsJson := params.parentRegionsJson
-	parentRegionsFile := params.parentRegionsFile
-	hasParentRegions := !is_undefined(parentRegionsJson) || !is_undefined(parentRegionsFile)
-	emitRegionAnnotation := !is_undefined(params.emitRegionAnnotation) && params.emitRegionAnnotation
-	knownNtFile := params.knownNtFile
-	knownAaFile := params.knownAaFile
-	// User-mapped known-set column names (arbitrary headers) → mitool.
-	knownNtIdColumn := params.knownNtIdColumn
-	knownNtSequenceColumn := params.knownNtSequenceColumn
-	knownAaIdColumn := params.knownAaIdColumn
-	knownAaSequenceColumn := params.knownAaSequenceColumn
-	// Per-fragment mutation-load filter (undefined = mitool default, off).
-	maxMutations := params.maxMutations
-	maxMutationFraction := params.maxMutationFraction
-	// Align-step indel gate. 0 = substitutions only; undefined = mitool default (off).
-	maxIndels := params.maxIndels
-	// Per-variant aa mutation-load filter (undefined = mitool default, off).
-	maxAaMutations := params.maxAaMutations
-	maxAaMutationFraction := params.maxAaMutationFraction
-	// Frame-shift guard (undefined = mitool defaults: AA_MISMATCH, threshold 10).
-	// The model drops the threshold under TRIPLET, where mitool ignores it.
-	frameShiftMode := params.frameShiftMode
-	frameShiftAaThreshold := params.frameShiftAaThreshold
 	// Quality gates (undefined = mitool default, which is ON: 5 for minBaseQuality,
 	// 20 for minVariantQuality). 0 disables — Phred is never negative.
 	minBaseQuality := params.minBaseQuality
 	minVariantQuality := params.minVariantQuality
 	// Read-coverage gate (undefined = mitool default, which is OFF).
-	minVariantReads := params.minVariantReads
 	minReadsPerConsensus := params.minReadsPerConsensus
 	minUmiQuality := params.minUmiQuality
 	limitInput := params.limitInput

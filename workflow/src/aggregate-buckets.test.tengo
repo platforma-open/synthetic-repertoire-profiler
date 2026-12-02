@@ -1,0 +1,256 @@
+test := import("@platforma-sdk/workflow-tengo:test")
+units := import("@platforma-sdk/workflow-tengo:units")
+buckets := import(":aggregate-buckets")
+variantLabel := import(":variant-label")
+
+GiB := units.GiB
+MiB := units.MiB
+
+TestPlanPicksSmallestPowerOfTwo := func() {
+	small := buckets.plan(500 * MiB, 3, undefined, 0)
+	test.isEqual(1, small.k)
+	test.isEqual(1, small.l)
+	test.isEqual(500 * MiB, small.totalBytes)
+	test.isEqual(1, buckets.plan(1 * GiB, 3, undefined, 0).k)
+	test.isEqual(2, buckets.plan(1 * GiB + 1, 3, undefined, 0).k)
+	test.isEqual(8, buckets.plan(8 * GiB, 200, undefined, 0).k)
+	test.isEqual(16, buckets.plan(8 * GiB + 1, 200, undefined, 0).k)
+	huge := buckets.plan(1000 * GiB, 4000, undefined, 0)
+	test.isEqual(256, huge.k)
+	test.isEqual(26, huge.l)
+	test.isEqual(8, buckets.plan(8 * GiB, 200, undefined, 0).l)
+	test.isEqual(26, buckets.plan(64 * GiB, 1500, undefined, 0).l)
+}
+
+TestPlanWithoutBlobSizesUsesTheEstimate := func() {
+	p := buckets.plan(undefined, 200, undefined, 42 * MiB)
+	test.isEqual(200 * 42 * MiB, p.totalBytes)
+	test.isEqual(16, p.k)
+	test.isEqual(256, buckets.plan(undefined, 4000, undefined, 42 * MiB).k)
+	test.isEqual(32, buckets.plan(undefined, 4000, undefined, 6 * MiB).k)
+}
+
+TestPlanOverride := func() {
+	four := buckets.plan(500 * MiB, 3, 4, 0)
+	test.isEqual(4, four.k)
+	test.isEqual(4, four.l)
+	test.isEqual(500 * MiB, four.totalBytes)
+	most := buckets.plan(500 * MiB, 3, 256, 0)
+	test.isEqual(256, most.k)
+	test.isEqual(26, most.l)
+}
+
+TestKeyBucketsPartition256Prefixes := func() {
+	hex := "0123456789abcdef"
+	all := {}
+	for p := 0; p < 256; p++ {
+		all[hex[p / 16:p / 16 + 1] + hex[p % 16:p % 16 + 1]] = true
+	}
+
+	for k in [1, 2, 4, 8, 256] {
+		lists := buckets.keyBucketPrefixes(k)
+		test.isEqual(k, len(lists))
+		seen := {}
+		for list in lists {
+			test.isEqual(256 / k, len(list))
+			for prefix in list {
+				test.isTrue(all[prefix] == true, "not a 2-char lowercase hex prefix: " + prefix)
+				test.isTrue(is_undefined(seen[prefix]), "prefix repeats: " + prefix)
+				seen[prefix] = true
+			}
+		}
+		test.isEqual(256, len(seen))
+	}
+
+	two := buckets.keyBucketPrefixes(2)
+	test.isEqual("00", two[0][0])
+	test.isEqual("01", two[1][0])
+	test.isEqual("ff", two[1][127])
+}
+
+TestBucketNameSortsInBucketOrder := func() {
+	test.isEqual("000", buckets.bucketName(0))
+	test.isEqual("016", buckets.bucketName(16))
+	test.isEqual("255", buckets.bucketName(255))
+}
+
+TestLabelLettersDealt := func() {
+	test.isEqual(["ABCDEFGHIJKLMNOPQRSTUVWXYZ"], buckets.labelLetters(1))
+	test.isEqual("AEIMQUY", buckets.labelLetters(4)[0])
+	for l in [1, 4, 8, 26] {
+		letters := buckets.labelLetters(l)
+		test.isEqual(l, len(letters))
+		total := 0
+		for s in letters {
+			total += len(s)
+		}
+		test.isEqual(26, total)
+	}
+}
+
+keyPrefixExpr := {
+	type: "substring",
+	value: {
+		type: "fill_null",
+		input: { type: "col", name: "variantKey" },
+		fillValue: { type: "const", value: "" }
+	},
+	start: { type: "const", value: 0 },
+	length: { type: "const", value: 2 }
+}
+
+TestKeyPredicate := func() {
+	plain := buckets.keyPredicate("variantKey", ["00", "02"], false)._getExpression({})
+	test.isEqual({ type: "in_set", value: keyPrefixExpr, set: ["00", "02"] }, plain)
+
+	caught := buckets.keyPredicate("variantKey", ["00", "02"], true)._getExpression({})
+	test.isEqual("or", caught.type)
+	test.isEqual(plain, caught.operands[0])
+	test.isEqual("not", caught.operands[1].type)
+	test.isEqual(keyPrefixExpr, caught.operands[1].value.value)
+	test.isEqual(256, len(caught.operands[1].value.set))
+
+	// The only bucket: every prefix with the catch-all keeps every row.
+	only := buckets.keyPredicate("variantKey", buckets.keyBucketPrefixes(1)[0], true)._getExpression({})
+	test.isEqual("const", only.type)
+	test.isEqual(true, only.value)
+}
+
+labelPrefix := {
+	type: "to_upper",
+	value: {
+		type: "substring",
+		value: {
+			type: "str_replace",
+			value: { type: "col", name: "_seqHash" },
+			pattern: { type: "const", value: "\\d" },
+			replacement: { type: "const", value: "" },
+			replaceAll: true,
+			literal: false
+		},
+		start: { type: "const", value: 0 },
+		length: { type: "const", value: 5 }
+	}
+}
+
+TestLabelPrefixExpr := func() {
+	test.isEqual(labelPrefix, variantLabel.labelPrefixExpr("_seqHash")._getExpression({}))
+}
+
+TestLabelPredicate := func() {
+	first := {
+		type: "fill_null",
+		input: {
+			type: "substring",
+			value: labelPrefix,
+			start: { type: "const", value: 0 },
+			length: { type: "const", value: 1 }
+		},
+		fillValue: { type: "const", value: "" }
+	}
+
+	plain := buckets.labelPredicate("_seqHash", "AE", false)._getExpression({})
+	test.isEqual({ type: "in_set", value: first, set: ["A", "E"] }, plain)
+
+	letters := []
+	for i := 0; i < 26; i++ {
+		letters = append(letters, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[i:i + 1])
+	}
+	caught := buckets.labelPredicate("_seqHash", "AE", true)._getExpression({})
+	test.isEqual({
+		type: "or",
+		operands: [plain, { type: "not", value: { type: "in_set", value: first, set: letters } }]
+	}, caught)
+}
+
+TestKnownKeyBucketsPartitionTheAlphabet := func() {
+	b62 := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	for k in [1, 2, 4, 32, 64, 256] {
+		bs := buckets.knownKeyBuckets(k)
+		test.isEqual(k, len(bs))
+		// Every (first, second) pair of chars is in exactly one bucket.
+		hits := 0
+		for b in bs {
+			seconds := is_undefined(b.second) ? len(b62) : len(b.second)
+			hits += len(b.first) * seconds
+		}
+		test.isEqual(len(b62) * len(b62), hits)
+		seen := {}
+		for b in bs {
+			sec := is_undefined(b.second) ? [""] : b.second
+			for c1 in b.first {
+				for c2 in sec {
+					test.isTrue(is_undefined(seen[c1 + c2]))
+					seen[c1 + c2] = true
+				}
+			}
+		}
+	}
+}
+
+TestKnownKeyShareIsTheLargestBucket := func() {
+	one := buckets.knownKeyShare(1)
+	test.isEqual(one.den, one.num)
+	for k in [2, 4, 32, 64, 256] {
+		share := buckets.knownKeyShare(k)
+		largest := 0
+		for b in buckets.knownKeyBuckets(k) {
+			n := len(b.first) * (is_undefined(b.second) ? 62 : len(b.second))
+			if n > largest {
+				largest = n
+			}
+		}
+		test.isEqual(largest, share.num)
+		test.isEqual(62 * 62, share.den)
+	}
+}
+
+// knownKeyChar is the expression of the char at `start` of the known key, null read as "".
+knownKeyChar := func(start) {
+	return {
+		type: "substring",
+		value: {
+			type: "fill_null",
+			input: { type: "col", name: "knownKey" },
+			fillValue: { type: "const", value: "" }
+		},
+		start: { type: "const", value: start },
+		length: { type: "const", value: 1 }
+	}
+}
+
+TestKnownKeyPredicate := func() {
+	b62 := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+	all := []
+	evens := []
+	for i := 0; i < len(b62); i++ {
+		all = append(all, b62[i:i + 1])
+		if i % 2 == 0 {
+			evens = append(evens, b62[i:i + 1])
+		}
+	}
+	// K=64: 32 first-char groups times 2 second-char groups. Bucket 0 holds first chars 0 and W
+	// and the second chars at even positions.
+	bucket := buckets.knownKeyBuckets(64)[0]
+	test.isEqual(["0", "W"], bucket.first)
+	test.isEqual(evens, bucket.second)
+
+	plain := buckets.knownKeyPredicate("knownKey", bucket, false)._getExpression({})
+	test.isEqual({
+		type: "and",
+		operands: [
+			{ type: "in_set", value: knownKeyChar(0), set: ["0", "W"] },
+			{ type: "in_set", value: knownKeyChar(1), set: evens }
+		]
+	}, plain)
+
+	caught := buckets.knownKeyPredicate("knownKey", bucket, true)._getExpression({})
+	valid := {
+		type: "and",
+		operands: [
+			{ type: "in_set", value: knownKeyChar(0), set: all },
+			{ type: "in_set", value: knownKeyChar(1), set: all }
+		]
+	}
+	test.isEqual({ type: "or", operands: [plain, { type: "not", value: valid }] }, caught)
+}
