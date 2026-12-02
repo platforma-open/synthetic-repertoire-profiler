@@ -33,7 +33,7 @@ self.body(func(inputs) {
 	// Per-sample Parquet [variantKey, parentId, position, state], every column String, so empty
 	// and populated samples share one schema and the concat cannot hit a type mismatch.
 	matrix := aggSizing.readConcat(wf, smFiles, "sm", func(f, idx) {
-		return f.withColumns(pt.lit(idx).alias("__owner"))
+		return f.withColumns(pt.lit(idx).cast("Int").alias("__owner"))
 	})
 
 	// A parent named `""` in the FASTA reaches here as an empty parentId (a null does not:

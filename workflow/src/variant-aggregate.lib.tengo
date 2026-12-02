@@ -30,6 +30,7 @@ variantLabel := import(":variant-label")
 
 // loadRows concatenates every sample's file of `rmMap` in sample order and keeps the bucket rows
 // on `keyCol`. With `tag`, a sample's rows carry its index in `sampleKeys` as __owner.
+// __owner is cast: with one sample nothing else types the literal, and the owner join panics.
 loadRows := func(wf, rmMap, sampleKeys, idPrefix, keyCol, keep, tag) {
 	files := []
 	for sKey in sampleKeys {
@@ -37,7 +38,7 @@ loadRows := func(wf, rmMap, sampleKeys, idPrefix, keyCol, keep, tag) {
 		files = append(files, rmMap[sKey])
 	}
 	return aggSizing.readConcat(wf, files, idPrefix, func(f, i) {
-		return tag ? f.withColumns(pt.lit(i).alias("__owner")) : f
+		return tag ? f.withColumns(pt.lit(i).cast("Int").alias("__owner")) : f
 	}).filter(keep(keyCol))
 }
 

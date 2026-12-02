@@ -42,7 +42,7 @@ self.body(func(inputs) {
 		)
 		keyFrames = append(keyFrames, kept.
 			join(parents, { how: "inner", on: ["variantKey"] }).
-			select(pt.col("variantKey"), pt.col("parentId"), pt.lit(idx).alias("__owner")))
+			select(pt.col("variantKey"), pt.col("parentId"), pt.lit(idx).cast("Int").alias("__owner")))
 	}
 	keys := len(keyFrames) > 1 ? pt.concat(keyFrames) : keyFrames[0]
 	// Once, on the concatenation: the engine pushes it through the joins into each scan. With one
