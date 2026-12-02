@@ -1,5 +1,15 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.workflow
 
+## 1.9.1
+
+### Patch Changes
+
+- e8fa782: - Runs with thousands of samples need less memory and run in fewer, smaller jobs.
+  - Memory requests scale with the input size and the sample count.
+  - Small bug fixes and improvements.
+- Updated dependencies [e8fa782]
+  - @platforma-open/milaboratories.synthetic-repertoire-profiler.vdj-region-tools@1.2.2
+
 ## 1.9.0
 
 ### Minor Changes
