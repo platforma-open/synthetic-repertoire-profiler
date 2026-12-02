@@ -198,7 +198,10 @@ addAaBucket := func(wf, maps, sampleKeys, keep, opts) {
 	// The aa abundance parquet holds the aa key in its variantKey column.
 	aaAb := loadRows(wf, maps.aaab, sampleKeys, "aaab", "variantKey", keep, true)
 	aaKeys := loadRows(wf, maps.aak, sampleKeys, "aak", "aaVariantKey", keep, false)
-	ntKeys := loadRows(wf, maps.ntk, sampleKeys, "ntk", "aaVariantKey", keep, false)
+	// Frame-shifted nt variants carry no aa key: dropped at the load, so they skip bucket 0.
+	ntKeys := loadRows(wf, maps.ntk, sampleKeys, "ntk", "aaVariantKey", func(col) {
+		return keep(col).and(variantLabel.nonEmpty(col))
+	}, false)
 
 	// Metadata keyed by aaVariantKey, aliased to variantKey on output.
 	aaWideCols := ["aaSequence", "mutations", "mutationCount"]
@@ -248,11 +251,10 @@ addAaBucket := func(wf, maps, sampleKeys, keep, opts) {
 	// dataset. Recounted here: mitool's own ntVariantCount is per sample, and no cross-sample
 	// aggregation of it is right (first() takes one sample's subset, sum() double-counts a
 	// shared variant, max() misses variants only other samples carry). Same set as the ntToAa
-	// linker below; frame-shifted nt variants carry no aa key and are excluded the same way.
+	// linker below; frame-shifted nt variants carry no aa key and were dropped at the load.
 	// Two group-bys, not nUnique(): the streaming engine runs nUnique() in memory and holds
 	// every scanned nt key row, so the job's memory grows with the sample count.
 	ntPerAa := ntKeys.
-		filter(variantLabel.nonEmpty("aaVariantKey")).
 		groupBy("aaVariantKey", "variantKey").
 		agg(pt.col("aaVariantKey").count().alias("_n")).
 		groupBy("aaVariantKey").
@@ -278,7 +280,7 @@ addAaBucket := func(wf, maps, sampleKeys, keep, opts) {
 	// nt→aa references the nt variant axis, so it follows exportNt.
 	if opts.exportNt {
 		distinctLink(
-			linkNtRows(ntKeys, opts).filter(variantLabel.nonEmpty("aaVariantKey")).select(
+			linkNtRows(ntKeys, opts).select(
 				pt.col("aaVariantKey").alias("aaKey"),
 				pt.col("variantKey").alias("ntKey")
 			),

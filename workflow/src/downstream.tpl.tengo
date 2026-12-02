@@ -67,6 +67,7 @@ self.body(func(inputs) {
 	emitRegionAnnotation := !is_undefined(params.emitRegionAnnotation) && params.emitRegionAnnotation
 	knownNtFile := params.knownNtFile
 	knownAaFile := params.knownAaFile
+	hasKnownSet := !is_undefined(knownNtFile) || !is_undefined(knownAaFile)
 	// User-mapped known-set column names (arbitrary headers) → mitool.
 	knownNtIdColumn := params.knownNtIdColumn
 	knownNtSequenceColumn := params.knownNtSequenceColumn
@@ -856,24 +857,27 @@ self.body(func(inputs) {
 	// Known-set rows for the cross-sample known aggregate: the variants that are assigned or
 	// carry a distance to the known set, without their sequence. knownKey is the hash of the
 	// sequence on a matched row, as in the known abundance tables above, and "" elsewhere.
-	ntAssigned := pt.col("assignStatus").cast("String").eq("ASSIGNED")
-	ntMetaDf.
-		filter(ntAssigned.or(variantLabel.nonEmpty("nMutationsToKnown"))).
-		select(
-			pt.col("variantKey"),
-			pt.col("assignStatus"),
-			pt.col("knownNtKey"),
-			pt.col("nMutationsToKnown"),
-			pt.when(ntAssigned).then(variantLabel.seqHash("ntSequence")).otherwise(pt.lit("")).alias("knownKey")
-		).save("ntKnownKeys.parquet")
-	aaMetaDf.
-		filter(variantLabel.nonEmpty("knownAaKey").or(variantLabel.nonEmpty("aaMutationsToKnown"))).
-		select(
-			pt.col("aaVariantKey"),
-			pt.col("knownAaKey"),
-			pt.col("aaMutationsToKnown"),
-			pt.when(variantLabel.nonEmpty("knownAaKey")).then(variantLabel.seqHash("aaSequence")).otherwise(pt.lit("")).alias("knownKey")
-		).save("aaKnownKeys.parquet")
+	// Written only with a known set, the only case the known aggregate runs.
+	if hasKnownSet {
+		ntAssigned := pt.col("assignStatus").cast("String").eq("ASSIGNED")
+		ntMetaDf.
+			filter(ntAssigned.or(variantLabel.nonEmpty("nMutationsToKnown"))).
+			select(
+				pt.col("variantKey"),
+				pt.col("assignStatus"),
+				pt.col("knownNtKey"),
+				pt.col("nMutationsToKnown"),
+				pt.when(ntAssigned).then(variantLabel.seqHash("ntSequence")).otherwise(pt.lit("")).alias("knownKey")
+			).save("ntKnownKeys.parquet")
+		aaMetaDf.
+			filter(variantLabel.nonEmpty("knownAaKey").or(variantLabel.nonEmpty("aaMutationsToKnown"))).
+			select(
+				pt.col("aaVariantKey"),
+				pt.col("knownAaKey"),
+				pt.col("aaMutationsToKnown"),
+				pt.when(variantLabel.nonEmpty("knownAaKey")).then(variantLabel.seqHash("aaSequence")).otherwise(pt.lit("")).alias("knownKey")
+			).save("aaKnownKeys.parquet")
+	}
 
 	// --- Per-sample residue composition (its own pt workflow) ----------------
 	// Separate from the table workflow above: it reads the matrix, which is dense — one
@@ -1007,8 +1011,6 @@ self.body(func(inputs) {
 		ntKeys: ptResult.getFile("ntKeys.parquet"),
 		aaKeys: ptResult.getFile("aaKeys.parquet"),
 		aaWide: ptResult.getFile("aaWide.parquet"),
-		ntKnownKeys: ptResult.getFile("ntKnownKeys.parquet"),
-		aaKnownKeys: ptResult.getFile("aaKnownKeys.parquet"),
 		regionAnnotationTsv: emitRegionAnnotation ? analyzeCmd.getFile("out.region-annotation.tsv") : ptResult.getFile("emptyRegionAnnotation.tsv"),
 		qcJson: analyzeCmd.getFile("out.qc.json"),
 		reports: reportsMap.build(),
@@ -1036,6 +1038,8 @@ self.body(func(inputs) {
 	}
 
 	result.ntWide = exportNt ? ptResult.getFile("ntWide.parquet") : smart.createNullResource()
+	result.ntKnownKeys = hasKnownSet ? ptResult.getFile("ntKnownKeys.parquet") : smart.createNullResource()
+	result.aaKnownKeys = hasKnownSet ? ptResult.getFile("aaKnownKeys.parquet") : smart.createNullResource()
 	result.aaStateMatrix = exportStateMatrix ? smResult.getFile("aaStateMatrix.parquet") : smart.createNullResource()
 	result.ntStateMatrix = exportNtStateMatrix ? smResult.getFile("ntStateMatrix.parquet") : smart.createNullResource()
 	// No sampleId column: the cross-sample concat stamps it from the sample key.

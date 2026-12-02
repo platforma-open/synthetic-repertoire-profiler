@@ -109,6 +109,11 @@ TestKeyPredicate := func() {
 	test.isEqual("not", caught.operands[1].type)
 	test.isEqual(keyPrefixExpr, caught.operands[1].value.value)
 	test.isEqual(256, len(caught.operands[1].value.set))
+
+	// The only bucket: every prefix with the catch-all keeps every row.
+	only := buckets.keyPredicate("variantKey", buckets.keyBucketPrefixes(1)[0], true)._getExpression({})
+	test.isEqual("const", only.type)
+	test.isEqual(true, only.value)
 }
 
 labelPrefix := {

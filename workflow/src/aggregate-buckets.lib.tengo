@@ -108,8 +108,12 @@ keyBucketPrefixes := func(k) {
 }
 
 // keyPredicate returns the filter selecting rows of column `col` whose key prefix is one of
-// `prefixes`. With catchAll it also selects null, empty and non-hex keys.
+// `prefixes`. With catchAll it also selects null, empty and non-hex keys. The only bucket
+// (every prefix, catch-all) selects every row, so it is a constant true.
 keyPredicate := func(col, prefixes, catchAll) {
+	if catchAll && len(prefixes) == PREFIX_COUNT {
+		return pt.lit(true)
+	}
 	prefix := pt.col(col).fillNull("").strSlice(0, 2)
 	pred := prefix.inSet(prefixes...)
 	if catchAll {
@@ -209,11 +213,7 @@ knownKeyShare := func(k) {
 
 // bucketName returns bucket index b as 3 digits, so names sort in bucket order.
 bucketName := func(b) {
-	s := string(b)
-	for len(s) < 3 {
-		s = "0" + s
-	}
-	return s
+	return format("%03d", b)
 }
 
 export {

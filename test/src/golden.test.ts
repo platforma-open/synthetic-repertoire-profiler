@@ -163,6 +163,14 @@ const SCENARIOS: Scenario[] = [
     args: { filterNonProductive: false, exportNt: true, exportNtStateMatrix: true },
     samples: ["s1", "s2", "s3", "s4"],
   },
+  {
+    // One sample, both known sets and every nt table: every cross-sample job reads one frame.
+    name: "one-sample",
+    args: { ...KNOWN_AA, ...KNOWN_NT, exportNt: true, exportNtStateMatrix: true },
+    knownAa: true,
+    knownNt: true,
+    samples: ["s1"],
+  },
 ];
 
 const RUNS: (Scenario & { title: string })[] = SCENARIOS.map((s) => ({ ...s, title: s.name }));
@@ -338,11 +346,11 @@ blockTest.for(RUNS)(
 
     // Only an unforced run writes the golden: in update mode it rewrites it (RUNS lists the
     // unforced runs first), and otherwise it writes a missing one and fails, for review.
+    // An unchanged golden is left as is: gzip output differs between platforms and zlib versions.
     if (!forced && (UPDATE || !existsSync(EXPECTED))) {
-      writeFileSync(
-        EXPECTED,
-        gzipSync(Buffer.from(`${JSON.stringify(actual, null, 1)}\n`), { level: 9 }),
-      );
+      const text = `${JSON.stringify(actual, null, 1)}\n`;
+      const old = existsSync(EXPECTED) ? gunzipSync(readFileSync(EXPECTED)).toString("utf8") : "";
+      if (text !== old) writeFileSync(EXPECTED, gzipSync(Buffer.from(text), { level: 9 }));
       if (!UPDATE) throw new Error(`no golden at ${EXPECTED}; wrote one, review and commit it`);
       return;
     }

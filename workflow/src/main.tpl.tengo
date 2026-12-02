@@ -343,8 +343,6 @@ wf.body(func(args) {
 		fileOutput("ntKeys"),
 		fileOutput("aaKeys"),
 		fileOutput("aaWide"),
-		fileOutput("ntKnownKeys"),
-		fileOutput("aaKnownKeys"),
 		fileOutput("regionAnnotationTsv"),
 		fileOutput("aaParentResiduesTsv"),
 		fileOutput("ntParentResiduesTsv"),
@@ -364,6 +362,10 @@ wf.body(func(args) {
 		fileOutput("aaMutationHistogram"),
 		stepLogsOutput
 	]
+	// Known-set rows, read by the known aggregate only, which runs only with a known set.
+	if !is_undefined(knownNtFile) || !is_undefined(knownAaFile) {
+		targetOutputs = append(targetOutputs, fileOutput("ntKnownKeys"), fileOutput("aaKnownKeys"))
+	}
 	// nt wide columns, read by the nt jobs of the variant aggregate only.
 	if exportNt {
 		targetOutputs = append(targetOutputs, fileOutput("ntWide"))
