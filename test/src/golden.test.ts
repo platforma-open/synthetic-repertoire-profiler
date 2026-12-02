@@ -11,8 +11,8 @@
  * - contract: the set of exported columns and each column's full spec;
  * - data: each column's sorted rows.
  *
- * Regenerate, in test/: UPDATE_GOLDEN=1 pnpm test (the root script runs turbo, which drops
- * variables turbo.json does not list). Goldens are gzipped JSON. Regenerate only from a build
+ * Not part of `pnpm test` or CI (about 25 minutes); run in test/: pnpm test:golden.
+ * Regenerate, in test/: UPDATE_GOLDEN=1 pnpm test:golden. Goldens are gzipped JSON. Regenerate only from a build
  * whose output is known to be right, and review the diff of the unzipped files. Only a scenario's unforced run writes its golden; a
  * run with a forced bucket or heat map chunk count compares against it and fails when it is missing.
  */

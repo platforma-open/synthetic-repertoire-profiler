@@ -6,7 +6,8 @@
   "scripts": {
     "fmt": "ts-builder format",
     "check": "ts-builder check --target block-test",
-    "test": "vitest run --passWithNoTests"
+    "test": "vitest run --passWithNoTests",
+    "test:golden": "vitest run --config vitest.golden.config.mts"
   },
   "dependencies": {
     "@platforma-open/milaboratories.samples-and-data": "^1.20.0",
