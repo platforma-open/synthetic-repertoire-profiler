@@ -70,11 +70,11 @@ _ROWS := [
 	{ step: "consensus", cpu: 8, memFloor: 28, memIntercept: 4, memSlope: 8 },
 
 	// Sized from the .mic analyze reads: the parsed one, or the consensus one on a UMI run.
-	// The data term covers the all-distinct need above the compressed-pointer edge with about
-	// 1.15x to 1.2x headroom (6 + 24 x .mic: 52 GiB at 1.88 GiB, 97 GiB at 3.75 GiB); all distinct
-	// is the upper bound, so it takes no 2x margin. Each known-set term is 2 x its need
-	// (124 = 2 x 62, 69 >= 2 x 34). With both sets the larger term applies.
-	{ step: "analyze", cpu: 8, memFloor: 12, memIntercept: 6, memSlope: 24, extra: [
+	// Real libraries need far less than all-distinct input of the same .mic size: measured needs
+	// of 0.5 to 9 GiB, and 4 + 15 x .mic grants 2.7x to 17x of them. On all-distinct input the
+	// grant falls below need above about 0.8 GiB of .mic (13M distinct variants). Each known-set
+	// term is 2 x its need (124 = 2 x 62, 69 >= 2 x 34). With both sets the larger term applies.
+	{ step: "analyze", cpu: 8, memFloor: 8, memIntercept: 4, memSlope: 15, extra: [
 		{ tag: KNOWN_NT_TAG, slope: 124 },
 		{ tag: KNOWN_AA_TAG, slope: 69 }
 	] }
