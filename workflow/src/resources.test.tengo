@@ -27,7 +27,7 @@ TestParseIsFlat := func() {
 }
 
 TestAnalyzeIsSizedFromTheMic := func() {
-	// max(12, 6 + 24 x GiB), rounded up.
+	// max(8, 4 + 15 x GiB), rounded up.
 	test.isEqual(_gib(8), _ram(rs.lookup("analyze"), _gib(1) / 8))
 	test.isEqual(_gib(8), _ram(rs.lookup("analyze"), _gib(1) / 4))
 	test.isEqual(_gib(12), _ram(rs.lookup("analyze"), _gib(1) / 2))
@@ -64,7 +64,7 @@ _analyzeRam := func(micBytes, ntBytes, aaBytes) {
 }
 
 TestAnalyzeAddsTheLargerKnownSetTerm := func() {
-	// max(12, 6 + 24 x mic + max(124 x nt, 69 x aa)), rounded up.
+	// max(8, 4 + 15 x mic + max(124 x nt, 69 x aa)), rounded up.
 	test.isEqual(_gib(12), _analyzeRam(_gib(1) / 2, 0, 0))
 	test.isEqual(_gib(136), _analyzeRam(_gib(1) / 2, _gib(1), 0))
 	test.isEqual(_gib(81), _analyzeRam(_gib(1) / 2, 0, _gib(1)))
