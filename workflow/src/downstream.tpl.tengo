@@ -61,6 +61,7 @@ self.body(func(inputs) {
 	hasImputation := !is_undefined(params.hasImputation) && params.hasImputation
 	// Set only when the assembling feature leaves a gap between its pieces.
 	featureGapped := hasImputation && !is_undefined(params.hasGapFill) && params.hasGapFill
+	hasFeature := !is_undefined(params.hasFeature) && params.hasFeature
 	parentFastaStr := params.parentFastaStr
 	parentFile := params.parentFile
 	// Regions overlay for mitool: either a JSON string (manual schemes, written to
@@ -774,13 +775,13 @@ self.body(func(inputs) {
 	}
 	// Under an assembling feature: reads accepted without covering the whole parent. Read only
 	// then, so a run without one needs no such column in the reports table.
-	if hasImputation {
+	if hasFeature {
 		rdfSelect = append(rdfSelect,
 			pt.col("align.imputedReads").cast("Long").fillNull(pt.lit(0)).alias("imputedReads"))
 		rdfOut = append(rdfOut, pt.col("imputedReads"), pt.col("imputedReadFraction"))
 	}
-	// mitool can join mates across any imputed run, so every run that imputes reads the counter.
-	if hasImputation {
+	// mitool can join mates across any imputed run, so every run with a feature reads the counter.
+	if hasFeature {
 		rdfSelect = append(rdfSelect,
 			pt.col("align.gapFilledReads").cast("Long").fillNull(pt.lit(0)).alias("gapFilledReads"))
 		rdfOut = append(rdfOut, pt.col("gapFilledReads"), pt.col("gapFilledReadFraction"))
@@ -791,13 +792,13 @@ self.body(func(inputs) {
 		).otherwise(pt.lit(0.0)).alias("ntIndelReadFraction"),
 		pt.col("_readsInVariants").plus(pt.col("lowCoverageReads")).alias("_assembleReads")
 	]
-	if hasImputation {
+	if hasFeature {
 		rdfDerived = append(rdfDerived,
 			pt.when(pt.col("_alignTotalReads").gt(pt.lit(0))).then(
 				pt.col("imputedReads").cast("Double").truediv(pt.col("_alignTotalReads").cast("Double"))
 			).otherwise(pt.lit(0.0)).alias("imputedReadFraction"))
 	}
-	if hasImputation {
+	if hasFeature {
 		rdfDerived = append(rdfDerived,
 			pt.when(pt.col("_alignTotalReads").gt(pt.lit(0))).then(
 				pt.col("gapFilledReads").cast("Double").truediv(pt.col("_alignTotalReads").cast("Double"))

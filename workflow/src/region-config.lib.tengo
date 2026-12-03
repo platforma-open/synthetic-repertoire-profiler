@@ -347,7 +347,7 @@ featurePoint := func(t) {
 		keyName = CANONICAL_VDJ_REGIONS[idx + 1]
 		keyEdge = "Begin"
 	}
-	return { text: t, at: at, key: keyName + keyEdge + string(offset) }
+	return { text: t, at: at, base: name + (isBegin ? "Begin" : "End"), offset: offset, key: keyName + keyEdge + string(offset) }
 }
 
 // The label of the main sequence column under an assembling feature, and a description when the
@@ -387,9 +387,13 @@ featureRegions := func(feature) {
 		}
 		pieces = append(pieces, { from: featurePoint(ends[0]), to: featurePoint(ends[1]) })
 	}
-	// Sort by start (few pieces: insertion sort).
+	// Sort by start (few pieces: insertion sort). Two starts inside one region share `at`; the
+	// same base point orders them by offset.
+	before := func(a, b) {
+		return a.at < b.at || (a.at == b.at && a.base == b.base && a.offset < b.offset)
+	}
 	for i := 1; i < len(pieces); i++ {
-		for j := i; j > 0 && pieces[j].from.at < pieces[j - 1].from.at; j-- {
+		for j := i; j > 0 && before(pieces[j].from, pieces[j - 1].from); j-- {
 			tmp := pieces[j]
 			pieces[j] = pieces[j - 1]
 			pieces[j - 1] = tmp

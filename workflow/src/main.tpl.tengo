@@ -25,6 +25,7 @@ text := import("text")
 prerunTpl := assets.importTemplate(":prerun")
 repertoirePipelineTpl := assets.importTemplate(":repertoire-pipeline")
 vdjAutoRegionsTpl := assets.importTemplate(":vdj-auto-regions")
+applyFeatureTpl := assets.importTemplate(":apply-feature")
 aggregateVariantsTpl := assets.importTemplate(":aggregate-variants")
 aggregateStateMatrixTpl := assets.importTemplate(":aggregate-state-matrix")
 computeStateHeatmapTpl := assets.importTemplate(":compute-state-heatmap")
@@ -160,8 +161,21 @@ wf.body(func(args) {
 		})
 		parentRegionsFile = autoRun.output("parentRegionsJson", 24 * 60 * 60 * 1000)
 	} else {
+		// Under an assembling feature the overlay's imputed flags and windows cover the drawn
+		// regions; the region names come from them. The parent past the last region is resolved
+		// at run time.
 		rc = regionConfig.analyze(args.parentRegionsJson)
-		parentRegionsJson = args.parentRegionsJson
+		if is_undefined(args.assemblingFeature) {
+			parentRegionsJson = args.parentRegionsJson
+		} else {
+			featureRun := render.create(applyFeatureTpl, {
+				parentFastaStr: parentFastaStr,
+				parentFile: parentFile,
+				parentRegionsJson: args.parentRegionsJson,
+				assemblingFeature: args.assemblingFeature
+			})
+			parentRegionsFile = featureRun.output("parentRegionsJson", 24 * 60 * 60 * 1000)
+		}
 	}
 
 	// Gates the molecule columns. Must match the workflow's own hasUmi: an Xsv spec
@@ -174,9 +188,11 @@ wf.body(func(args) {
 	// A region a window cuts is treated like an imputed one: its column holds parent letters.
 	// When the pieces leave a gap between them, the read part is not one sequence, so the main
 	// sequence is the imputed whole (the model turns imputation on for such a feature).
-	// A feature that imputes no region and cuts none (for example `FR1Begin:FR4End`) changes nothing:
-	// mitool writes no imputed columns then, so the run is read as Full.
-	hasImputation := !is_undefined(args.assemblingFeature) && (len(rc.imputedNames) > 0 || len(rc.splitNames) > 0)
+	// A feature that imputes no region and cuts none (for example `FR1Begin:FR4End`) gives the
+	// columns of a Full run. It can still leave the parent past the last region to the parent, so
+	// the QC counters of reads that do not cover the whole parent are reported for any feature.
+	hasFeature := !is_undefined(args.assemblingFeature)
+	hasImputation := hasFeature && (len(rc.imputedNames) > 0 || len(rc.splitNames) > 0)
 	imputeGermline := hasImputation && !is_undefined(args.imputeGermline) && args.imputeGermline
 	gapped := hasImputation && rc.gapped
 	imputedNames := rc.imputedNames + rc.splitNames
@@ -251,6 +267,7 @@ wf.body(func(args) {
 		ntRegionCols: ntRegionNames,
 		aaRegionCols: aaRegionNames,
 		// Absent without an assembling feature, so such a run's per-sample params are unchanged.
+		hasFeature: hasFeature ? true : undefined,
 		hasImputation: hasImputation ? true : undefined,
 		hasGapFill: gapped ? true : undefined,
 		knownNtFile: knownNtFile,
@@ -1214,7 +1231,7 @@ wf.body(func(args) {
 	qcColumns := xsv.importFile(
 		qcRun.output("qcTable"),
 		"tsv",
-		columnSpecs.qcColumns(sampleAxisSpec, hasUmi, hasImputation, gapped),
+		columnSpecs.qcColumns(sampleAxisSpec, hasUmi, hasFeature, gapped),
 		{ splitDataAndSpec: true }
 	)
 	qcPfBuilder := pframes.pFrameBuilder()

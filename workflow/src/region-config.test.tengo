@@ -140,6 +140,9 @@ TestFeatureRegionsByName := func() {
 	// Two spellings of one position are no gap: an unsigned offset, and the end of the region before.
 	check("CDR1Begin:FR3Begin(16),FR3Begin(+16):FR4End", ["FR1"], [], false)
 	check("CDR1Begin:CDR2End,FR3Begin:FR4End", ["FR1"], [], false)
+	// Two starts in one region, given out of order: sorted by offset, the gap is inside FR3 only.
+	check("FR3Begin(+20):FR4End,FR3Begin(+1):FR3Begin(+10)", ["FR1", "CDR1", "FR2", "CDR2"], ["FR3"], true)
+	check("FR3Begin(+1):FR3Begin(+10),FR3Begin(+20):FR4End", ["FR1", "CDR1", "FR2", "CDR2"], ["FR3"], true)
 }
 
 TestAssemblingFeatureLabel := func() {

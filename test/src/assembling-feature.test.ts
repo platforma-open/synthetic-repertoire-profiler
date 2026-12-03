@@ -272,7 +272,8 @@ blockTest(
         expect.soft(got.reads ?? 0, `${c.id} ${s}: reads in variants`).toBe(want.reads);
         expect.soft(got.ntVariants ?? 0, `${c.id} ${s}: nt variants`).toBe(want.ntVariants);
         if (want.gapFilled !== undefined)
-          expect.soft(got.gapFilled ?? 0, `${c.id} ${s}: gap-filled pairs`).toBe(want.gapFilled);
+          // No `?? 0` here: an expected count also says the column is there.
+          expect.soft(got.gapFilled, `${c.id} ${s}: gap-filled pairs`).toBe(want.gapFilled);
       }
       const cols = await aaColumns(ctx, browserId, id);
       step(`${c.id} columns: ${cols.map((col) => col.label).join(", ")}`);

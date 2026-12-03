@@ -63,7 +63,9 @@ assembling-feature tests check those.
 2026-12-03, local backend 4.1.1 with the dev mitool from branch `MILAB-7352_mapper-max-cluster-indels`
 (the mapper commits plus the assembling feature):
 
-- `pnpm test:golden`: all 39 runs matched their goldens, the forced K and C runs included.
+- `pnpm test:golden`: all 39 runs matched their goldens, the forced K and C runs included. After
+  the last change, which touches only runs with an assembling feature, the 6 assembling runs
+  (`-t assembling`) matched again.
 - `pnpm test:e2e`: every case below passed with exactly the expected numbers.
 
 ## Assembling-Feature Fixture
@@ -88,17 +90,18 @@ Run it again only to change the fixture: the output is deterministic.
 
 "Reads / variants" is the reads in variants and the distinct nt variants, per sample.
 
-| #   | Settings                                               | full                  | partial               | gap                     | Columns                                                                                                |
-| --- | ------------------------------------------------------ | --------------------- | --------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------ |
-| U1  | Full, auto-detect (the general case)                   | 100 / 4               | 0 / 0                 | 0 / 0                   | main `VDJRegion aa`, all uppercase; no Imputed columns                                                 |
-| U2  | CDR1:FR4, imputation on                                | 100 / 3               | 100 / 3               | 0 / 0                   | main `CDR1:FR4 aa`; `Imputed FR1 aa` all lowercase; `Imputed VDJRegion aa` mixed case; no plain FR1    |
-| U3  | CDR1:FR4, imputation off                               | 100 / 3               | 100 / 3               | 0 / 0                   | main `CDR1:FR4 aa`; no FR1 column and no Imputed columns                                               |
-| U4  | CDR1:FR4 on a manual VDJ scheme                        | 100 / 3               | 100 / 3               | 0 / 0                   | as U2, with region labels `Heavy …` (a manual scheme sets the chain)                                   |
-| U5  | Custom `CDR1Begin:FR3Begin(+16),FR3Begin(+29):CDR3End` | 100 / 3, gap-filled 0 | 100 / 3, gap-filled 0 | 100 / 3, gap-filled 100 | main `Imputed VDJRegion aa`; `Imputed FR1/FR4 aa` lowercase; `Imputed FR3 aa` mixed case; no plain FR3 |
-| U6  | Custom `FR1Begin:FR4End`, manual scheme                | 100 / 4               | 0 / 0                 | 0 / 0                   | a Full run: as U1, with `Heavy …` labels                                                               |
-| U7  | Custom text `Full`, auto-detect                        | 100 / 4               | 0 / 0                 | 0 / 0                   | as U1                                                                                                  |
-| U8  | Custom `FR1Begin(+20):FR4End`, auto-detect             | 100 / 4               | 0 / 0                 | 0 / 0                   | main `Assembled sequence aa`, uppercase and never empty; `Imputed FR1 aa` mixed case                   |
-| U9  | CDR1:CDR2, auto-detect                                 | 100 / 1, gap-filled 0 | 100 / 1, gap-filled 0 | 100 / 1, gap-filled 100 | main `CDR1:CDR2 aa`; no FR1 or CDR3 column                                                             |
+| #   | Settings                                                   | full                  | partial               | gap                     | Columns                                                                                                |
+| --- | ---------------------------------------------------------- | --------------------- | --------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------ |
+| U1  | Full, auto-detect (the general case)                       | 100 / 4               | 0 / 0                 | 0 / 0                   | main `VDJRegion aa`, all uppercase; no Imputed columns                                                 |
+| U2  | CDR1:FR4, imputation on                                    | 100 / 3               | 100 / 3               | 0 / 0                   | main `CDR1:FR4 aa`; `Imputed FR1 aa` all lowercase; `Imputed VDJRegion aa` mixed case; no plain FR1    |
+| U3  | CDR1:FR4, imputation off                                   | 100 / 3               | 100 / 3               | 0 / 0                   | main `CDR1:FR4 aa`; no FR1 column and no Imputed columns                                               |
+| U4  | CDR1:FR4 on a manual VDJ scheme                            | 100 / 3               | 100 / 3               | 0 / 0                   | as U2, with region labels `Heavy …` (a manual scheme sets the chain)                                   |
+| U5  | Custom `CDR1Begin:FR3Begin(+16),FR3Begin(+29):CDR3End`     | 100 / 3, gap-filled 0 | 100 / 3, gap-filled 0 | 100 / 3, gap-filled 100 | main `Imputed VDJRegion aa`; `Imputed FR1/FR4 aa` lowercase; `Imputed FR3 aa` mixed case; no plain FR3 |
+| U6  | Custom `FR1Begin:FR4End`, manual scheme                    | 100 / 4, gap-filled 0 | 0 / 0, gap-filled 0   | 0 / 0, gap-filled 0     | as U1, with `Heavy …` labels; the feature's QC counters are reported                                   |
+| U7  | Custom text `Full`, auto-detect                            | 100 / 4               | 0 / 0                 | 0 / 0                   | as U1                                                                                                  |
+| U8  | Custom `FR1Begin(+20):FR4End`, auto-detect                 | 100 / 4               | 0 / 0                 | 0 / 0                   | main `Assembled sequence aa`, uppercase and never empty; `Imputed FR1 aa` mixed case                   |
+| U9  | CDR1:CDR2, auto-detect                                     | 100 / 1, gap-filled 0 | 100 / 1, gap-filled 0 | 100 / 1, gap-filled 100 | main `CDR1:CDR2 aa`; no FR1 or CDR3 column                                                             |
+| U10 | Custom `CDR1Begin:CDR3End(+15)`, manual scheme without FR4 | 100 / 3, gap-filled 0 | 100 / 3, gap-filled 0 | 0 / 0, gap-filled 0     | main `Assembled sequence aa`; `Imputed Heavy FR1 aa` lowercase; no FR4 column                          |
 
 Why these numbers:
 
@@ -110,6 +113,10 @@ Why these numbers:
 - In U8 the read span starts at nt 20, inside codon 6. mitool writes no aa for a span that is off
   codon borders, so the block takes the codons whose last base is read: the uppercase letters of
   the imputed aa sequence.
+- In U6 and U10 the parent past the last drawn region is never required: the run resolves the
+  feature against the real parent length and fills that part from the parent. In U10 the regions
+  stop at nt 315 and the feature ends at nt 330, a point the model cannot check against an uploaded
+  parent, so it accepts it.
 - In U9 the feature has no gap, but mitool joins mates across any imputed positions. So the
   gap-filled counter is reported in every run that imputes, shown by default only for a gapped
   feature.

@@ -128,13 +128,15 @@ export function customAssemblingFeatureError(
  * Resolves a feature against one parent's top-level regions. A region no piece reaches is imputed (an
  * ignored one too: the range decides what reads must cover). Every other unread position becomes part
  * of an unread window. Throws on a point the parent lacks, a point outside the parent, an empty piece,
- * overlapping pieces, or a window cutting an ignored region, which reads must cover.
+ * overlapping pieces, or a window cutting an ignored region, which reads must cover. Windows are
+ * resolved on [0, length); a point may reach up to [bound], past them.
  */
 export function resolveCoverage(
   feature: string,
   regions: RegionSpan[],
   length: number,
   ignoredSubRegions: RegionSpan[] = [],
+  bound: number = length,
 ): Coverage {
   const pieces = assemblingFeaturePieces(feature);
   if (pieces === undefined) return { imputed: [], windows: [] };
@@ -143,8 +145,8 @@ export function resolveCoverage(
     const r = regions.find((x) => x.name === p.region);
     if (!r) throw err(`reference point ${p.text}: the parent has no region named ${p.region}.`);
     const at = (p.edge === "Begin" ? r.begin : r.end) + p.offset;
-    if (at < 0 || at > length)
-      throw err(`reference point ${p.text} falls outside the parent (0..${length}).`);
+    if (at < 0 || at > bound)
+      throw err(`reference point ${p.text} falls outside the parent (0..${bound}).`);
     return at;
   };
   const spans = pieces
@@ -159,7 +161,7 @@ export function resolveCoverage(
       throw err(`pieces ${spans[i].text} and ${spans[i + 1].text} overlap.`);
 
   const covered = Array.from({ length }, () => false);
-  for (const s of spans) for (let i = s.begin; i < s.end; i++) covered[i] = true;
+  for (const s of spans) for (let i = s.begin; i < Math.min(s.end, length); i++) covered[i] = true;
   const imputed = regions.filter((r) => covered.slice(r.begin, r.end).every((c) => !c));
   const inImputed = (i: number) => imputed.some((r) => i >= r.begin && i < r.end);
 
@@ -183,14 +185,11 @@ export function resolveCoverage(
   return { imputed: imputed.map((r) => r.name), windows };
 }
 
-/** True when the feature leaves nothing to any parent, so the run is a Full run. */
-export function leavesNothing(coverage: Map<string, Coverage>): boolean {
-  return [...coverage.values()].every((c) => c.imputed.length === 0 && c.windows.length === 0);
-}
-
 /**
- * For manual `vdj` schemes: per parent, what the feature imputes. Region offsets are cumulative from
- * the drawn lengths; the parent length is taken from the FASTA when known, else from the regions.
+ * For manual `vdj` schemes: per parent, what the feature imputes within the drawn regions. Region
+ * offsets are cumulative from the drawn lengths. A point may lie past the last region, up to the
+ * parent's length when the FASTA is pasted. The parent past the last region is resolved at run time,
+ * when every parent's length is known.
  */
 export function coverageByParent(
   configs: ParentRegionConfig[] | undefined,
@@ -219,8 +218,8 @@ export function coverageByParent(
       return span;
     });
     try {
-      const length = parentLengths?.get(c.parentId) ?? pos;
-      out.set(c.parentId, resolveCoverage(feature, regions, length, ignoredSubRegions));
+      const bound = parentLengths?.get(c.parentId) ?? Number.POSITIVE_INFINITY;
+      out.set(c.parentId, resolveCoverage(feature, regions, pos, ignoredSubRegions, bound));
     } catch (e) {
       throw new Error(`Parent ${c.parentId}: ${(e as Error).message}`);
     }

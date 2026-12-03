@@ -31,6 +31,10 @@ Two modes:
   there is no single whole-variant feature. This is the per-domain scFv path. Chain is
   not in the overlay (mitool's reader rejects unknown fields); the model carries it.
 
+A third step, `apply-feature`, serves a manually drawn scheme: it resolves the assembling
+feature against each parent's real length, so the part of the parent past the last region is
+filled from the parent unless the feature reaches into it.
+
 Fail-fast (per-domain, named) when a CDR3 motif isn't found or repseqio did not place
 the required anchors — the run stops rather than mis-annotating.
 """
@@ -264,8 +268,10 @@ def resolve_coverage(feature, regions, length):
             j += 1
         windows.append([i, j])
         i = j
+    ignored = [r for r in regions if r.get("ignored")] + \
+        [c for r in regions for c in r.get("children", []) if c.get("ignored")]
     for b, e in windows:
-        cut = next((r for r in regions if r.get("ignored") and r["begin"] < e and b < r["end"]), None)
+        cut = next((r for r in ignored if r["begin"] < e and b < r["end"]), None)
         if cut:
             raise err(f"the unread window [{b}, {e}) cuts the ignored region {cut['name']}, "
                       f"which reads must cover.")
@@ -460,6 +466,31 @@ def cmd_assemble(args):
         json.dump({"version": 1, "parents": parents}, fh)
 
 
+def cmd_apply_feature(args):
+    """A manual scheme: the overlay as the model drew it, its imputed flags and windows resolved
+    against the regions alone, since the model does not know an uploaded parent's length. Here
+    each parent's real length is known, so positions past the last region that the feature does
+    not reach become a window too: reads need not cover them."""
+    with open(args.input, encoding="utf-8") as fh:
+        seqs = dict(parse_fasta(fh.read()))
+    with open(args.regions, encoding="utf-8") as fh:
+        overlay = json.load(fh)
+    for pid, parent_obj in overlay.get("parents", {}).items():
+        if parent_obj.get("scheme") != "vdj":
+            continue
+        seq = seqs.get(pid)
+        if seq is None:
+            die(f"parent '{pid}': in the region scheme but not in the parents FASTA.")
+        regions = parent_obj["regions"]
+        imputed = [r["name"] for r in regions if r.get("imputed")]
+        windows = [[w["begin"], w["end"]] for w in parent_obj.get("imputedWindows", [])]
+        parent_obj.pop("imputedWindows", None)
+        apply_assembling_feature(f"parent '{pid}'", parent_obj, len(seq), args.assembling_feature,
+                                 (imputed, split_names(regions, imputed, windows)))
+    with open(args.out, "w", encoding="utf-8") as fh:
+        json.dump(overlay, fh)
+
+
 def main():
     parser = argparse.ArgumentParser(description="VDJ region auto-annotation glue.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -485,6 +516,14 @@ def main():
     p_asm.add_argument("--expect-split", dest="expect_split",
                        help="comma-separated regions the workflow declared cut by a window")
     p_asm.set_defaults(func=cmd_assemble)
+
+    p_app = sub.add_parser("apply-feature",
+                           help="manual overlay + parent FASTA -> overlay resolved on the real lengths")
+    p_app.add_argument("--input", required=True)
+    p_app.add_argument("--regions", required=True)
+    p_app.add_argument("--assembling-feature", dest="assembling_feature", required=True)
+    p_app.add_argument("--out", required=True)
+    p_app.set_defaults(func=cmd_apply_feature)
 
     args = parser.parse_args()
     args.func(args)

@@ -256,6 +256,72 @@ def test_shared_cases():
         assert windows == c["windows"], f"{c['name']}: {windows}"
 
 
+# A manual scheme of 30 nt drawn on a 36 nt parent, as the model sends it: resolved on the regions.
+MANUAL = [{"name": "FR1", "begin": 0, "end": 9}, {"name": "CDR1", "begin": 9, "end": 21},
+          {"name": "FR4", "begin": 21, "end": 30}]
+
+
+def apply_feature(tmp, feature, imputed=(), windows=(), seq_len=36):
+    regions = [dict(r, **({"imputed": True} if r["name"] in imputed else {})) for r in MANUAL]
+    parent = {"scheme": "vdj", "completeFeatureName": "VDJRegion", "regions": regions}
+    if windows:
+        parent["imputedWindows"] = [{"begin": b, "end": e} for b, e in windows]
+    write(f"{tmp}/parents.fa", ">P1\n" + "A" * seq_len + "\n")
+    write(f"{tmp}/in.json", json.dumps({"version": 1, "parents": {"P1": parent}}))
+    main.cmd_apply_feature(SimpleNamespace(input=f"{tmp}/parents.fa", regions=f"{tmp}/in.json",
+                                           assembling_feature=feature, out=f"{tmp}/out.json"))
+    return json.load(open(f"{tmp}/out.json"))["parents"]["P1"]
+
+
+def test_apply_feature_leaves_the_tail_to_the_parent():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = apply_feature(tmp, "FR1Begin:FR4End")
+    assert p["imputedWindows"] == [{"begin": 30, "end": 36}], p
+    assert not any(r.get("imputed") for r in p["regions"]), p
+
+
+def test_apply_feature_reads_a_point_past_the_last_region():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = apply_feature(tmp, "FR1Begin:FR4End(+3)")
+    assert p["imputedWindows"] == [{"begin": 33, "end": 36}], p
+
+
+def test_apply_feature_keeps_imputed_regions_and_windows():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = apply_feature(tmp, "CDR1Begin:CDR1Begin(+3),CDR1Begin(+6):FR4End",
+                          imputed=["FR1"], windows=[[12, 15]])
+    assert [r["name"] for r in p["regions"] if r.get("imputed")] == ["FR1"], p
+    assert p["imputedWindows"] == [{"begin": 12, "end": 15}, {"begin": 30, "end": 36}], p
+
+
+def test_apply_feature_without_a_tail_changes_nothing():
+    with tempfile.TemporaryDirectory() as tmp:
+        p = apply_feature(tmp, "FR1Begin:FR4End", seq_len=30)
+    assert "imputedWindows" not in p, p
+
+
+def test_apply_feature_stops_on_a_point_past_the_parent():
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            apply_feature(tmp, "FR1Begin:FR4End(+9)")
+        except SystemExit:
+            return
+    raise AssertionError("a point past the parent was accepted")
+
+
+def test_apply_feature_window_may_not_cut_an_ignored_sub_region():
+    regions = [{"name": "FR1", "begin": 0, "end": 9},
+               {"name": "CDR1", "begin": 9, "end": 21,
+                "children": [{"name": "a", "begin": 9, "end": 15, "ignored": True},
+                             {"name": "b", "begin": 15, "end": 21}]}]
+    try:
+        main.resolve_coverage("FR1Begin:CDR1Begin(+3),CDR1Begin(+9):CDR1End", regions, 21)
+    except ValueError as e:
+        assert "ignored region a" in str(e), e
+        return
+    raise AssertionError("a window across an ignored sub-region was accepted")
+
+
 def test_bad_assembling_feature_exits():
     for bad in ("CDR1", "FR4:CDR1", "CDR1:XYZ"):
         with tempfile.TemporaryDirectory() as tmp:

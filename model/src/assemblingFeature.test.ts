@@ -11,7 +11,6 @@ import {
   coverageByParent,
   customAssemblingFeatureError,
   requestedAssemblingFeature,
-  leavesNothing,
   resolveCoverage,
 } from "./assemblingFeature";
 import shared from "./assemblingFeature.cases.json";
@@ -96,10 +95,15 @@ describe("coverageByParent", () => {
     );
   });
 
-  test("the FASTA length wins over the drawn regions", () => {
+  test("the part of the parent past the last region is left to the run", () => {
     // Regions cover 21 nt, the parent is 24: the trailing 3 nt are outside every region.
     const cov = coverageByParent([vdj("P1")], "CDR1Begin:FR4End", new Map([["P1", 24]]));
-    expect(cov.get("P1")).toEqual({ imputed: ["FR1"], windows: [[21, 24]] });
+    expect(cov.get("P1")).toEqual({ imputed: ["FR1"], windows: [] });
+  });
+
+  test("a point past the last region is accepted when the parent length is unknown", () => {
+    const cov = coverageByParent([vdj("P1")], "FR1Begin:FR4End(+3)");
+    expect(cov.get("P1")).toEqual({ imputed: [], windows: [] });
   });
 });
 
@@ -211,7 +215,9 @@ describe("assemblingFeatureIssue", () => {
 
   test("the pasted parent's length bounds the offsets", () => {
     // The drawn regions cover 21 nt; the pasted parent has 24.
-    expect(manual("CDR1Begin:FR4End(+3)")).toMatch(/outside/);
+    expect(manual("CDR1Begin:FR4End(+3)", { parentSequence: `>P1\n${"A".repeat(22)}\n` })).toMatch(
+      /outside/,
+    );
     expect(
       manual("CDR1Begin:FR4End(+3)", { parentSequence: `>P1\n${"A".repeat(24)}\n` }),
     ).toBeUndefined();
@@ -220,13 +226,6 @@ describe("assemblingFeatureIssue", () => {
   test("auto-detect and Full are not resolved here", () => {
     expect(manual("CDR1Begin:FR3End,FR2Begin:CDR3End", { vdjAutoDetect: true })).toBeUndefined();
     expect(manual("", { assemblingFeature: "Full" })).toBeUndefined();
-  });
-});
-
-describe("a feature that leaves nothing", () => {
-  test("covering every region is a Full run", () => {
-    expect(leavesNothing(coverageByParent([vdj("P1")], "FR1Begin:FR4End"))).toBe(true);
-    expect(leavesNothing(coverageByParent([vdj("P1")], "CDR1:FR4"))).toBe(false);
   });
 });
 

@@ -35,7 +35,6 @@ import {
   assemblingFeatureApplies,
   coverageByParent,
   customAssemblingFeatureError,
-  leavesNothing,
   requestedAssemblingFeature,
 } from "./assemblingFeature";
 import { parseParentFasta } from "./parentFasta";
@@ -675,8 +674,9 @@ export type BlockArgs = {
   regionChains?: Record<string, ChainId>;
   // The feature the variants are assembled from: a FIRST:LAST preset, or MiXCR-syntax pieces for a
   // custom one; absent = the whole parent. With
-  // vdjAutoDetect the workflow passes it to germline inference; with manual schemes the
-  // imputed flags are already in parentRegionsJson.
+  // vdjAutoDetect the workflow passes it to germline inference. With manual schemes
+  // parentRegionsJson holds the imputed flags and windows within the drawn regions, and the
+  // workflow resolves the part of each parent past the last region.
   assemblingFeature?: string;
   // `true` or absent: write the imputed columns. Only with assemblingFeature.
   imputeGermline?: true;
@@ -1667,14 +1667,13 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     const requestedFeature = applies
       ? requestedAssemblingFeature(data.assemblingFeature, data.customAssemblingFeature)
       : undefined;
-    const resolvedCoverage =
+    // Even a feature that leaves no region to the parent (for example `FR1Begin:FR4End`) is sent:
+    // the run leaves the parent past the last region to the parent, so reads need not cover it.
+    const assemblingFeature = requestedFeature;
+    const coverage =
       requestedFeature && !data.vdjAutoDetect
         ? coverageByParent(resolvedRegions, requestedFeature, parentLengths)
         : undefined;
-    // A feature that leaves nothing to the parent (for example `FR1Begin:FR4End`) is a Full run.
-    const fullRun = resolvedCoverage !== undefined && leavesNothing(resolvedCoverage);
-    const assemblingFeature = fullRun ? undefined : requestedFeature;
-    const coverage = fullRun ? undefined : resolvedCoverage;
     const parentRegionsOverlay = data.vdjAutoDetect
       ? undefined
       : buildParentRegionsJson(resolvedRegions, parentLengths, coverage);

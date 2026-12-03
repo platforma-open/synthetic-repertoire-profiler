@@ -1,0 +1,35 @@
+// A manual region scheme under an assembling feature. The model resolves the feature against the
+// drawn regions only, because it does not know an uploaded parent's length. This step resolves it
+// against every parent's real length, so the part past the last region is filled from the parent
+// unless the feature reaches into it. It writes the mitool `--parent-regions` overlay.
+
+self := import("@platforma-sdk/workflow-tengo:tpl")
+exec := import("@platforma-sdk/workflow-tengo:exec")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+
+vdjToolsSw := assets.importSoftware("@platforma-open/milaboratories.synthetic-repertoire-profiler.vdj-region-tools:main")
+
+self.defineOutputs("parentRegionsJson")
+
+self.body(func(inputs) {
+	builder := exec.builder().
+		name("vdj-region-tools apply-feature").
+		software(vdjToolsSw).
+		arg("apply-feature").
+		arg("--input").arg("parents.fa").
+		arg("--regions").arg("drawn.regions.json").
+		arg("--assembling-feature").arg(inputs.assemblingFeature).
+		arg("--out").arg("parents.regions.json").
+		writeFile("drawn.regions.json", inputs.parentRegionsJson).
+		saveFile("parents.regions.json").
+		printErrStreamToStdout().
+		cpu(1).mem("1GiB")
+	if !is_undefined(inputs.parentFastaStr) {
+		builder = builder.writeFile("parents.fa", inputs.parentFastaStr)
+	} else {
+		builder = builder.addFile("parents.fa", inputs.parentFile)
+	}
+	return {
+		parentRegionsJson: builder.run().getFile("parents.regions.json")
+	}
+})

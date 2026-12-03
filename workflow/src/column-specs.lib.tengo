@@ -1419,9 +1419,10 @@ aggregatedColumns := func(alphabet, isAa, regionNames, completeFeatureName, hasU
 // supplied — otherwise 0). The synonymous-replicate histogram is a distribution,
 // not a per-sample scalar, so it is left for a future chart.
 // An optional third argument, true under an assembling feature, adds the reads that did not
-// cover the whole parent and were completed from it.
+// cover the whole parent and were completed from it. Any feature can leave the part of the parent
+// past the last region to the parent, so this does not depend on which regions it imputes.
 qcColumns := func(sampleIdAxisSpec, hasUmi, ...rest) {
-	hasImputation := len(rest) > 0 && rest[0] == true
+	hasFeature := len(rest) > 0 && rest[0] == true
 	gapped := len(rest) > 1 && rest[1] == true
 	longCol := func(col, id, order, vis, label, desc) {
 		return {
@@ -1523,16 +1524,16 @@ qcColumns := func(sampleIdAxisSpec, hasUmi, ...rest) {
 			fracCol("ambiguousMoleculeFraction", "ambiguous-molecule-fraction", 72500, "optional", "Ambiguous UMIs (%)", "Fraction of total UMIs on ambiguous variants.")
 		)
 	}
-	if hasImputation {
+	if hasFeature {
 		cols = append(cols,
 			longCol("imputedReads", "imputed-reads", 83800, "optional", "Partial Reads (imputed)", "Aligned reads that did not cover the whole parent; the regions outside the assembling feature were filled from the parent."),
 			fracCol("imputedReadFraction", "imputed-read-fraction", 83700, "default", "Partial Reads (%)", "Fraction of processed reads completed from the parent outside the assembling feature.")
 		)
 	}
 	// mitool joins mates across any run of imputed positions, a whole imputed region too, so the
-	// counter can be non-zero in every run that imputes. Shown by default when the feature itself
+	// counter can be non-zero in every run with a feature. Shown by default when the feature itself
 	// leaves a gap.
-	if hasImputation {
+	if hasFeature {
 		cols = append(cols,
 			longCol("gapFilledReads", "gap-filled-reads", 83600, "optional", "Gap-Filled Reads", "Read pairs whose mates did not meet, joined across positions filled from the parent."),
 			fracCol("gapFilledReadFraction", "gap-filled-read-fraction", 83500, gapped ? "default" : "optional", "Gap-Filled Reads (%)", "Fraction of processed reads whose mates were joined across positions filled from the parent.")

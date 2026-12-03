@@ -63,6 +63,17 @@ export const manualScheme = {
   ],
 };
 
+/** The manual scheme without FR4: the regions stop at nt 315, and the last 30 nt are in none. */
+export const manualSchemeWithoutFr4 = {
+  vdjAutoDetect: false,
+  parentRegions: [
+    {
+      ...manualScheme.parentRegions[0],
+      regions: manualScheme.parentRegions[0].regions.filter((r) => r.name !== "FR4"),
+    },
+  ],
+};
+
 const none = { reads: 0, ntVariants: 0 };
 const fourVariants = { reads: 100, ntVariants: 4 };
 // The FR1 substitution is masked to the parent, so its 20 reads join the parent's 40.
@@ -167,15 +178,20 @@ export const runCases: RunCase[] = [
   },
   {
     id: "U6",
-    title: "Custom feature that leaves nothing, manual scheme",
+    title: "Custom feature that leaves no region, manual scheme",
     description:
-      "FR1Begin:FR4End covers every region, so it is a Full run: the same result and columns as U1.",
+      "FR1Begin:FR4End covers every region, so the variants and columns are those of U1. A " +
+      "feature is still set, so the partial and gap-filled counters are reported.",
     settings: {
       ...manualScheme,
       assemblingFeature: "Custom",
       customAssemblingFeature: "FR1Begin:FR4End",
     },
-    expect: { full: fourVariants, partial: none, gap: none },
+    expect: {
+      full: { ...fourVariants, gapFilled: 0 },
+      partial: { ...none, gapFilled: 0 },
+      gap: { ...none, gapFilled: 0 },
+    },
     columns: {
       main: "VDJRegion aa",
       present: ["Heavy FR1 aa"],
@@ -237,6 +253,30 @@ export const runCases: RunCase[] = [
       present: ["CDR1 aa", "CDR2 aa"],
       absent: ["FR1 aa", "CDR3 aa", "Imputed FR1 aa"],
       letterCase: { "CDR1:CDR2 aa": "upper" },
+    },
+  },
+  {
+    id: "U10",
+    title: "A point past the last drawn region, manual scheme",
+    description:
+      "The regions stop at the end of CDR3 (nt 315), and the parent goes on to nt 345. The " +
+      "feature ends at CDR3End(+15), inside the part with no region. The model accepts the " +
+      "point, and the run leaves nt 330-345 to the parent. FR1 is imputed.",
+    settings: {
+      ...manualSchemeWithoutFr4,
+      assemblingFeature: "Custom",
+      customAssemblingFeature: "CDR1Begin:CDR3End(+15)",
+    },
+    expect: {
+      full: { ...fr1Masked, gapFilled: 0 },
+      partial: { ...fr1Masked, gapFilled: 0 },
+      gap: { ...none, gapFilled: 0 },
+    },
+    columns: {
+      main: "Assembled sequence aa",
+      present: ["Imputed Heavy FR1 aa", "Heavy CDR3 aa"],
+      absent: ["Heavy FR1 aa", "Heavy FR4 aa", "Imputed Heavy FR4 aa"],
+      letterCase: { "Assembled sequence aa": "upper", "Imputed Heavy FR1 aa": "lower" },
     },
   },
 ];
