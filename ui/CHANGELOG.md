@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.ui
 
+## 1.9.2
+
+### Patch Changes
+
+- @platforma-open/milaboratories.synthetic-repertoire-profiler.model@1.9.2
+
 ## 1.9.1
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.block
 
+## 1.9.2
+
+### Patch Changes
+
+- 16466b0: - Lower the memory request of the per-sample analysis step.
+
 ## 1.9.1
 
 ### Patch Changes
