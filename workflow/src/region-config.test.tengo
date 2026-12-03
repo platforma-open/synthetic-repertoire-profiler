@@ -94,3 +94,95 @@ TestScfvAutoPassthroughAaDependsOnFrame := func() {
 	test.isEqual(["ALIGNED", "OFFFRAME"], r.ntRegionNames)
 	test.isEqual(["ALIGNED"], r.aaRegionNames)
 }
+
+// ---- Assembling feature ----------------------------------------------------------------
+
+VDJ_IMPUTED := `{"version":1,"parents":{"P1":{"scheme":"vdj","completeFeatureName":"VDJRegion","regions":[` +
+	`{"name":"FR1","begin":0,"end":75,"imputed":true},` +
+	`{"name":"CDR1","begin":75,"end":99},` +
+	`{"name":"FR2","begin":99,"end":150},` +
+	`{"name":"CDR2","begin":150,"end":174},` +
+	`{"name":"FR3","begin":174,"end":285},` +
+	`{"name":"CDR3","begin":285,"end":315},` +
+	`{"name":"FR4","begin":315,"end":345}` +
+	`]}}}`
+
+TestAnalyzeReadsImputedFlags := func() {
+	r := rc.analyze(VDJ_IMPUTED)
+	test.isEqual(["FR1"], r.imputedNames)
+	// mitool still emits an imputed region's column, so it stays in the name lists.
+	test.isEqual("FR1", r.ntRegionNames[0])
+}
+
+// Same expectations as the vdj cases of model/src/assemblingFeature.cases.json, by name.
+TestFeatureRegionsByName := func() {
+	check := func(feature, imputed, split, gapped) {
+		r := rc.featureRegions(feature)
+		test.isEqual(imputed, r.imputed)
+		test.isEqual(split, r.split)
+		test.isEqual(gapped, r.gapped)
+	}
+	check(undefined, [], [], false)
+	check("Full", [], [], false)
+	check(" Full ", [], [], false)
+	check("CDR1:FR4", ["FR1"], [], false)
+	check("CDR1:CDR3", ["FR1", "FR4"], [], false)
+	check("CDR3:CDR3", ["FR1", "CDR1", "FR2", "CDR2", "FR3", "FR4"], [], false)
+	check("CDR1Begin:FR3Begin(+16),FR3Begin(+29):CDR3End", ["FR1", "FR4"], ["FR3"], true)
+	check("FR1Begin(+20):FR4End", [], ["FR1"], false)
+	check("CDR1Begin:CDR3End(-3)", ["FR1", "FR4"], ["CDR3"], false)
+	check(" CDR1Begin : FR3Begin(+16) , FR3Begin(+29) : CDR3End ", ["FR1", "FR4"], ["FR3"], true)
+	// Pieces given out of order, a gap over a whole region, and pieces that join end to start.
+	check("FR3Begin:FR4End,FR1Begin:CDR1End", ["FR2", "CDR2"], [], true)
+	check("CDR1Begin:FR3Begin(+16),FR3Begin(+16):FR4End", ["FR1"], [], false)
+	// A negative offset on Begin lands in the region before; a positive one on End in the next.
+	check("CDR1Begin(-6):CDR3End(+3)", [], ["FR1", "FR4"], false)
+	// Two spellings of one position are no gap: an unsigned offset, and the end of the region before.
+	check("CDR1Begin:FR3Begin(16),FR3Begin(+16):FR4End", ["FR1"], [], false)
+	check("CDR1Begin:CDR2End,FR3Begin:FR4End", ["FR1"], [], false)
+}
+
+TestAssemblingFeatureLabel := func() {
+	test.isEqual({ label: "CDR1:FR4" }, rc.assemblingFeatureLabel("CDR1:FR4"))
+	test.isEqual({ label: "Assembled CDR3" }, rc.assemblingFeatureLabel("CDR3:CDR3"))
+	test.isEqual({
+		label: "Assembled sequence",
+		description: "The sequence over the assembling feature FR1Begin(+20):FR4End."
+	}, rc.assemblingFeatureLabel("FR1Begin(+20):FR4End"))
+}
+
+TestAnalyzeReadsSplitRegionsFromWindows := func() {
+	j := `{"version":1,"parents":{"P1":{"scheme":"vdj","completeFeatureName":"VDJRegion","regions":[` +
+		`{"name":"FR1","begin":0,"end":75,"imputed":true},` +
+		`{"name":"CDR1","begin":75,"end":99},` +
+		`{"name":"FR2","begin":99,"end":150},` +
+		`{"name":"CDR2","begin":150,"end":174},` +
+		`{"name":"FR3","begin":174,"end":285},` +
+		`{"name":"CDR3","begin":285,"end":333},` +
+		`{"name":"FR4","begin":333,"end":363,"imputed":true}` +
+		`],"imputedWindows":[{"begin":190,"end":203}]}}}`
+	r := rc.analyze(j)
+	test.isEqual(["FR1", "FR4"], r.imputedNames)
+	test.isEqual(["FR3"], r.splitNames)
+	test.isEqual(true, r.gapped)
+	test.isEqual([], rc.analyze(VDJ_IMPUTED).splitNames)
+	// Imputed FR1 at the start only: the read part is one piece.
+	test.isEqual(false, rc.analyze(VDJ_IMPUTED).gapped)
+}
+
+TestAnalyzeTailWindowIsNoGap := func() {
+	// A window past the last region (a parent tail) and one at the start are not between read parts.
+	j := `{"version":1,"parents":{"P1":{"scheme":"vdj","completeFeatureName":"VDJRegion","regions":[` +
+		`{"name":"FR1","begin":0,"end":75},{"name":"CDR1","begin":75,"end":99}` +
+		`],"imputedWindows":[{"begin":0,"end":20},{"begin":99,"end":105}]}}}`
+	r := rc.analyze(j)
+	test.isEqual(false, r.gapped)
+	test.isEqual(["FR1"], r.splitNames)
+}
+
+TestImportedRegionNamesDropsImputedWithoutImputation := func() {
+	names := ["FR1", "CDR1", "FR2"]
+	test.isEqual(["CDR1", "FR2"], rc.importedRegionNames(names, ["FR1"], false))
+	test.isEqual(names, rc.importedRegionNames(names, ["FR1"], true))
+	test.isEqual(names, rc.importedRegionNames(names, [], false))
+}

@@ -1,0 +1,66 @@
+{
+  "parentId": "emiVH",
+  "parent": "CAAGTTCAACTTGTTCAATCTGGTGCTGAAGTTAAGAAACCAGGTGCTTCTGTTAAAGTTTCTTGTAAAGCTTCTGGTTATACTTTTACTGATTACTATATGCATTGGGTTAGACAAGCTCCAGGTCAGGGTTTGGAATGGATGGGTAGGGTTAATCCAAATAGGAGGGGTACTACTTATAATCAAAAGTTTGAAGGTCGTGTAACTATGACTACTGATACTTCTACGTCTACTGCTTATATGGAATTGCGTTCTCTTAGATCTGATGATACTGCTGTATATTACTGTGCTAGAGCTAATTGGTTGGACTATTGGGGTCAAGGCACTACCGTTACTGTTTCTTCT",
+  "regions": [
+    {
+      "name": "FR1",
+      "begin": 0,
+      "end": 75
+    },
+    {
+      "name": "CDR1",
+      "begin": 75,
+      "end": 99
+    },
+    {
+      "name": "FR2",
+      "begin": 99,
+      "end": 150
+    },
+    {
+      "name": "CDR2",
+      "begin": 150,
+      "end": 174
+    },
+    {
+      "name": "FR3",
+      "begin": 174,
+      "end": 285
+    },
+    {
+      "name": "CDR3",
+      "begin": 285,
+      "end": 315
+    },
+    {
+      "name": "FR4",
+      "begin": 315,
+      "end": 345
+    }
+  ],
+  "sites": {
+    "FR1": 51,
+    "FR3": 231,
+    "CDR3": 300
+  },
+  "counts": {
+    "parent": 40,
+    "FR1": 20,
+    "FR3": 10,
+    "CDR3": 30
+  },
+  "samples": {
+    "full": {
+      "r1": [0, 200],
+      "r2": [140, 345]
+    },
+    "partial": {
+      "r1": [40, 200],
+      "r2": [140, 345]
+    },
+    "gap": {
+      "r1": [20, 196],
+      "r2": [199, 345]
+    }
+  }
+}

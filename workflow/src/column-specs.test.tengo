@@ -144,3 +144,96 @@ TestWholeSequenceLabelGeneric := func() {
 	cols := cs.aggregatedColumns("aminoacid", true, [], undefined, false, {}, [])
 	test.isEqual("Sequence aa", seqCol(cols).spec.annotations["pl7.app/label"])
 }
+
+// ---- Assembling feature ----------------------------------------------------------------
+
+colById := func(cols, id) {
+	for c in cols {
+		if c.id == id {
+			return c
+		}
+	}
+	return undefined
+}
+
+TestImputedRegionColumnIsTaggedAndLabelled := func() {
+	cols := cs.regionSeqColumns("nucleotide", ["FR1", "CDR1"], undefined, ["FR1"])
+	fr1 := colById(cols, "region-FR1")
+	test.isEqual("true", fr1.spec.annotations["pl7.app/vdj/imputed"])
+	test.isEqual("Imputed FR1 nt", fr1.spec.annotations["pl7.app/label"])
+	// Same domain as a non-imputed region column: the annotation, not the domain, marks it.
+	test.isEqual({ "pl7.app/feature": "FR1", "pl7.app/alphabet": "nucleotide" }, fr1.spec.domain)
+	cdr1 := colById(cols, "region-CDR1")
+	test.isEqual(true, is_undefined(cdr1.spec.annotations["pl7.app/vdj/imputed"]))
+}
+
+TestAssembledSpanLabelsTheMainSequence := func() {
+	imp := { label: "CDR1:FR4", imputedNames: ["FR1"], imputeFull: false }
+	cols := cs.aggregatedColumns("aminoacid", true, [], "VDJRegion", false, {}, [], imp)
+	test.isEqual("CDR1:FR4 aa", seqCol(cols).spec.annotations["pl7.app/label"])
+	test.isEqual(true, is_undefined(colById(cols, "sequence-imputed")))
+	test.isEqual(true, is_undefined(seqCol(cols).spec.annotations["pl7.app/description"]))
+}
+
+TestCustomFeatureDescribesTheMainSequence := func() {
+	imp := { label: "Assembled sequence", description: "The sequence over the assembling feature FR1Begin(+20):FR4End.", imputedNames: [], imputeFull: false }
+	anno := seqCol(cs.aggregatedColumns("aminoacid", true, [], "VDJRegion", false, {}, [], imp)).spec.annotations
+	test.isEqual("Assembled sequence aa", anno["pl7.app/label"])
+	test.isEqual("The sequence over the assembling feature FR1Begin(+20):FR4End.", anno["pl7.app/description"])
+}
+
+TestImputedWholeSequenceColumn := func() {
+	imp := { label: "CDR1:FR4", imputedNames: ["FR1"], imputeFull: true }
+	col := colById(cs.aggregatedColumns("nucleotide", false, [], "VDJRegion", false, {}, [], imp), "sequence-imputed")
+	test.isEqual("pl7.app/sequence", col.spec.name)
+	test.isEqual({ "pl7.app/feature": "VDJRegion", "pl7.app/alphabet": "nucleotide" }, col.spec.domain)
+	test.isEqual("true", col.spec.annotations["pl7.app/vdj/imputed"])
+	test.isEqual("Imputed VDJRegion nt", col.spec.annotations["pl7.app/label"])
+}
+
+TestImputedReadQcColumnsOnlyWithImputation := func() {
+	ids := func(spec) {
+		out := {}
+		for c in spec.columns {
+			out[c.id] = true
+		}
+		return out
+	}
+	axis := { name: "pl7.app/sampleId", type: "String" }
+	test.isEqual(true, is_undefined(ids(cs.qcColumns(axis, false))["imputed-reads"]))
+	test.isEqual(true, ids(cs.qcColumns(axis, false, true))["imputed-reads"])
+}
+
+TestGappedFeatureMakesTheImputedWholeTheMainSequence := func() {
+	imp := { label: "CDR1Begin:FR3Begin(+16),FR3Begin(+29):CDR3End", imputedNames: ["FR1", "FR3", "FR4"], imputeFull: true, gapped: true }
+	cols := cs.aggregatedColumns("aminoacid", true, [], "VDJRegion", false, {}, [], imp)
+	main := seqCol(cols)
+	test.isEqual("Imputed VDJRegion aa", main.spec.annotations["pl7.app/label"])
+	test.isEqual("true", main.spec.annotations["pl7.app/vdj/imputed"])
+	test.isEqual("true", main.spec.annotations["pl7.app/isMainSequence"])
+	test.isEqual(true, is_undefined(colById(cols, "sequence-imputed")))
+}
+
+TestGapFilledQcColumnsWithImputation := func() {
+	ids := func(spec) {
+		out := {}
+		for c in spec.columns {
+			out[c.id] = true
+		}
+		return out
+	}
+	axis := { name: "pl7.app/sampleId", type: "String" }
+	vis := func(spec, id) {
+		for c in spec.columns {
+			if c.id == id {
+				return c.spec.annotations["pl7.app/table/visibility"]
+			}
+		}
+		return undefined
+	}
+	test.isEqual(true, is_undefined(ids(cs.qcColumns(axis, false))["gap-filled-reads"]))
+	// Every run that imputes can join mates across imputed positions.
+	test.isEqual(true, ids(cs.qcColumns(axis, false, true))["gap-filled-reads"])
+	test.isEqual("optional", vis(cs.qcColumns(axis, false, true), "gap-filled-read-fraction"))
+	test.isEqual("default", vis(cs.qcColumns(axis, false, true, true), "gap-filled-read-fraction"))
+}

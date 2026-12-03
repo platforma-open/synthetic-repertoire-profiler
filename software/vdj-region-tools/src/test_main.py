@@ -100,7 +100,7 @@ def run_scheme_roundtrip(tmp):
     write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
     main.cmd_assemble(SimpleNamespace(
         library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json",
-        out=f"{tmp}/overlay.json", scheme=f"{tmp}/scheme.json"))
+        out=f"{tmp}/overlay.json", scheme=f"{tmp}/scheme.json", assembling_feature=None))
     return json.load(open(f"{tmp}/overlay.json"))
 
 
@@ -160,7 +160,7 @@ def test_mixed_run_preserves_manual_parent():
         write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
         main.cmd_assemble(SimpleNamespace(
             library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json",
-            out=f"{tmp}/overlay.json", scheme=f"{tmp}/scheme.json"))
+            out=f"{tmp}/overlay.json", scheme=f"{tmp}/scheme.json", assembling_feature=None))
         p2 = json.load(open(f"{tmp}/overlay.json"))["parents"]["P2"]
     assert p2["completeFeatureName"] == "VDJRegion", p2
     fr1 = next(r for r in p2["regions"] if r["name"] == "FR1")
@@ -180,11 +180,99 @@ def test_no_scheme_keeps_whole_parent():
         write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
         main.cmd_assemble(SimpleNamespace(
             library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json",
-            out=f"{tmp}/overlay.json", scheme=None))
+            out=f"{tmp}/overlay.json", scheme=None, assembling_feature=None))
         p = json.load(open(f"{tmp}/overlay.json"))["parents"]["P1"]
     assert p["scheme"] == "vdj", p
     assert p["completeFeatureName"] == "VDJRegion", p
     assert [r["name"] for r in p["regions"]] == main.VDJ_REGIONS_NAMES, p
+
+
+def assemble_whole_parent(tmp, assembling_feature, expect=None):
+    write(f"{tmp}/parents.fa", f">P1\n{VDOM}\n")
+    main.cmd_split(SimpleNamespace(
+        input=f"{tmp}/parents.fa", v_out=f"{tmp}/v.fa", j_out=f"{tmp}/j.fa",
+        splits_out=f"{tmp}/splits.json", scheme=None))
+    genes = [{"name": "P1_Vgene", "anchorPoints": v_anchors()},
+             {"name": "P1_Jgene", "anchorPoints": j_anchors()}]
+    write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
+    main.cmd_assemble(SimpleNamespace(
+        library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json",
+        out=f"{tmp}/overlay.json", scheme=None, assembling_feature=assembling_feature,
+        expect_imputed=expect[0] if expect else None, expect_split=expect[1] if expect else None))
+    return json.load(open(f"{tmp}/overlay.json"))["parents"]["P1"]["regions"]
+
+
+def test_assembling_feature_imputes_regions_outside_the_range():
+    with tempfile.TemporaryDirectory() as tmp:
+        regions = assemble_whole_parent(tmp, "CDR1:CDR3")
+    assert [r["name"] for r in regions if r.get("imputed")] == ["FR1", "FR4"], regions
+
+
+def test_no_assembling_feature_writes_no_imputed_flag():
+    with tempfile.TemporaryDirectory() as tmp:
+        regions = assemble_whole_parent(tmp, None)
+    assert not any("imputed" in r for r in regions), regions
+
+
+def test_assembling_feature_writes_windows():
+    with tempfile.TemporaryDirectory() as tmp:
+        assemble_whole_parent(tmp, "FR1Begin:FR3Begin(+3),FR3Begin(+6):FR4End")
+        p = json.load(open(f"{tmp}/overlay.json"))["parents"]["P1"]
+    fr3 = next(r for r in p["regions"] if r["name"] == "FR3")
+    assert p["imputedWindows"] == [{"begin": fr3["begin"] + 3, "end": fr3["begin"] + 6}], p
+    assert not any(r.get("imputed") for r in p["regions"]), p
+
+
+def test_expected_names_must_match_the_coordinates():
+    # FR3Begin(+3) and FR3Begin(+6) both lie inside FR3, so by name FR3 is cut and nothing imputed.
+    feature = "FR1Begin:FR3Begin(+3),FR3Begin(+6):FR4End"
+    with tempfile.TemporaryDirectory() as tmp:
+        assemble_whole_parent(tmp, feature, expect=("", "FR3"))
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            assemble_whole_parent(tmp, feature, expect=("", "FR2"))
+        except SystemExit:
+            return
+    raise AssertionError("a mismatch with the declared names was accepted")
+
+
+# The model's assemblingFeature.test.ts runs the same cases, so both resolve a feature alike.
+CASES = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                     "../../../model/src/assemblingFeature.cases.json")
+
+
+def test_shared_cases():
+    shared = json.load(open(CASES, encoding="utf-8"))
+    for c in shared["cases"]:
+        regions = shared["regions"][c["regions"]]
+        try:
+            imputed, windows = main.resolve_coverage(c["feature"], regions, c["length"])
+        except ValueError as e:
+            assert "error" in c, f"{c['name']}: {e}"
+            assert c["error"] in str(e), f"{c['name']}: {e}"
+            continue
+        assert "error" not in c, f"{c['name']}: accepted"
+        assert imputed == c["imputed"], f"{c['name']}: {imputed}"
+        assert windows == c["windows"], f"{c['name']}: {windows}"
+
+
+def test_bad_assembling_feature_exits():
+    for bad in ("CDR1", "FR4:CDR1", "CDR1:XYZ"):
+        with tempfile.TemporaryDirectory() as tmp:
+            try:
+                assemble_whole_parent(tmp, bad)
+            except SystemExit:
+                continue
+            raise AssertionError(f"'{bad}' was accepted")
+
+
+def test_assembling_feature_with_scheme_exits():
+    try:
+        main.cmd_assemble(SimpleNamespace(library="x", splits="y", out="z", scheme="s",
+                                          assembling_feature="CDR1:FR4"))
+    except SystemExit:
+        return
+    raise AssertionError("a range with an scFv scheme was accepted")
 
 
 def main_run():

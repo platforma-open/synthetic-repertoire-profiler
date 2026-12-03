@@ -1,0 +1,173 @@
+{
+  "description": "Assembling-feature resolution cases shared by the model (assemblingFeature.test.ts) and the python assemble step (test_main.py). Regions are top-level, in parent coordinates (0-based, end-exclusive). `imputed` lists region names, `windows` [begin, end) pairs; `error` is a substring of the message.",
+  "regions": {
+    "vdj": [
+      { "name": "FR1", "begin": 0, "end": 75 },
+      { "name": "CDR1", "begin": 75, "end": 99 },
+      { "name": "FR2", "begin": 99, "end": 150 },
+      { "name": "CDR2", "begin": 150, "end": 174 },
+      { "name": "FR3", "begin": 174, "end": 285 },
+      { "name": "CDR3", "begin": 285, "end": 333 },
+      { "name": "FR4", "begin": 333, "end": 363 }
+    ],
+    "graft": [
+      { "name": "FR1", "begin": 0, "end": 75 },
+      { "name": "CDR1", "begin": 75, "end": 99 },
+      { "name": "FR2", "begin": 99, "end": 150 },
+      { "name": "CDR2", "begin": 150, "end": 174 },
+      { "name": "Knot", "begin": 174, "end": 189 },
+      { "name": "FR3", "begin": 189, "end": 300 },
+      { "name": "CDR3", "begin": 300, "end": 348 },
+      { "name": "FR4", "begin": 348, "end": 378 }
+    ],
+    "ignoredFr1": [
+      { "name": "FR1", "begin": 0, "end": 75, "ignored": true },
+      { "name": "CDR1", "begin": 75, "end": 99 },
+      { "name": "FR2", "begin": 99, "end": 150 },
+      { "name": "CDR2", "begin": 150, "end": 174 },
+      { "name": "FR3", "begin": 174, "end": 285 },
+      { "name": "CDR3", "begin": 285, "end": 333 },
+      { "name": "FR4", "begin": 333, "end": 363 }
+    ],
+    "ignoredCdr1": [
+      { "name": "FR1", "begin": 0, "end": 75 },
+      { "name": "CDR1", "begin": 75, "end": 99, "ignored": true },
+      { "name": "FR2", "begin": 99, "end": 150 },
+      { "name": "CDR2", "begin": 150, "end": 174 },
+      { "name": "FR3", "begin": 174, "end": 285 },
+      { "name": "CDR3", "begin": 285, "end": 333 },
+      { "name": "FR4", "begin": 333, "end": 363 }
+    ]
+  },
+  "cases": [
+    {
+      "name": "full parent",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "Full",
+      "imputed": [],
+      "windows": []
+    },
+    {
+      "name": "preset CDR1:FR4",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR1:FR4",
+      "imputed": ["FR1"],
+      "windows": []
+    },
+    {
+      "name": "preset CDR1:CDR3",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR1:CDR3",
+      "imputed": ["FR1", "FR4"],
+      "windows": []
+    },
+    {
+      "name": "preset CDR3 alone",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR3:CDR3",
+      "imputed": ["FR1", "CDR1", "FR2", "CDR2", "FR3", "FR4"],
+      "windows": []
+    },
+    {
+      "name": "two pieces: a window inside FR3",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR1Begin:FR3Begin(+16),FR3Begin(+29):CDR3End",
+      "imputed": ["FR1", "FR4"],
+      "windows": [[190, 203]]
+    },
+    {
+      "name": "positive offset at the start",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "FR1Begin(+20):FR4End",
+      "imputed": [],
+      "windows": [[0, 20]]
+    },
+    {
+      "name": "negative offset at the end",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR1Begin:CDR3End(-3)",
+      "imputed": ["FR1", "FR4"],
+      "windows": [[330, 333]]
+    },
+    {
+      "name": "spaces are ignored",
+      "regions": "vdj",
+      "length": 363,
+      "feature": " CDR1Begin : FR3Begin(+16) , FR3Begin(+29) : CDR3End ",
+      "imputed": ["FR1", "FR4"],
+      "windows": [[190, 203]]
+    },
+    {
+      "name": "a graft inside the range stays assembled",
+      "regions": "graft",
+      "length": 378,
+      "feature": "CDR1:FR4",
+      "imputed": ["FR1"],
+      "windows": []
+    },
+    {
+      "name": "an ignored region outside the range is imputed",
+      "regions": "ignoredFr1",
+      "length": 363,
+      "feature": "CDR1:FR4",
+      "imputed": ["FR1"],
+      "windows": []
+    },
+    {
+      "name": "a range may not cut an ignored region",
+      "regions": "ignoredCdr1",
+      "length": 363,
+      "feature": "CDR1Begin(+3):FR4End",
+      "error": "ignored"
+    },
+    {
+      "name": "unknown reference point",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR4Begin:FR4End",
+      "error": "CDR4Begin"
+    },
+    {
+      "name": "a region the parent lacks",
+      "regions": "graft",
+      "length": 378,
+      "feature": "CDR1Begin:Knot2End",
+      "error": "Knot2End"
+    },
+    {
+      "name": "an empty piece",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "FR4Begin:CDR1End",
+      "error": "empty"
+    },
+    {
+      "name": "overlapping pieces",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR1Begin:FR3End,FR2Begin:CDR3End",
+      "error": "overlap"
+    },
+    {
+      "name": "a point outside the parent",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR1Begin:FR4End(+5)",
+      "error": "outside"
+    },
+    {
+      "name": "unreadable text",
+      "regions": "vdj",
+      "length": 363,
+      "feature": "CDR1Begin-FR4End",
+      "error": "cannot read"
+    }
+  ]
+}

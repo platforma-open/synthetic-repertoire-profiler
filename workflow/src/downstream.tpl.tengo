@@ -57,6 +57,10 @@ self.body(func(inputs) {
 	// Dense matrix — variants x parentLength. aa level only; the nt one is above.
 	// Absent means on.
 	exportStateMatrix := is_undefined(params.exportStateMatrix) || params.exportStateMatrix
+	// Set only under an assembling feature; adds the imputed-read QC columns.
+	hasImputation := !is_undefined(params.hasImputation) && params.hasImputation
+	// Set only when the assembling feature leaves a gap between its pieces.
+	featureGapped := hasImputation && !is_undefined(params.hasGapFill) && params.hasGapFill
 	parentFastaStr := params.parentFastaStr
 	parentFile := params.parentFile
 	// Regions overlay for mitool: either a JSON string (manual schemes, written to
@@ -768,17 +772,43 @@ self.body(func(inputs) {
 			pt.col("callMutations.aaMutationsExceededMolecules").cast("Long").fillNull(pt.lit(0)).alias("aaMutationsExceededMolecules"))
 		rdfOut = append(rdfOut, pt.col("aaMutationsExceededMolecules"))
 	}
+	// Under an assembling feature: reads accepted without covering the whole parent. Read only
+	// then, so a run without one needs no such column in the reports table.
+	if hasImputation {
+		rdfSelect = append(rdfSelect,
+			pt.col("align.imputedReads").cast("Long").fillNull(pt.lit(0)).alias("imputedReads"))
+		rdfOut = append(rdfOut, pt.col("imputedReads"), pt.col("imputedReadFraction"))
+	}
+	// mitool can join mates across any imputed run, so every run that imputes reads the counter.
+	if hasImputation {
+		rdfSelect = append(rdfSelect,
+			pt.col("align.gapFilledReads").cast("Long").fillNull(pt.lit(0)).alias("gapFilledReads"))
+		rdfOut = append(rdfOut, pt.col("gapFilledReads"), pt.col("gapFilledReadFraction"))
+	}
+	rdfDerived := [
+		pt.when(pt.col("_alignTotalReads").gt(pt.lit(0))).then(
+			pt.col("ntIndelReads").cast("Double").truediv(pt.col("_alignTotalReads").cast("Double"))
+		).otherwise(pt.lit(0.0)).alias("ntIndelReadFraction"),
+		pt.col("_readsInVariants").plus(pt.col("lowCoverageReads")).alias("_assembleReads")
+	]
+	if hasImputation {
+		rdfDerived = append(rdfDerived,
+			pt.when(pt.col("_alignTotalReads").gt(pt.lit(0))).then(
+				pt.col("imputedReads").cast("Double").truediv(pt.col("_alignTotalReads").cast("Double"))
+			).otherwise(pt.lit(0.0)).alias("imputedReadFraction"))
+	}
+	if hasImputation {
+		rdfDerived = append(rdfDerived,
+			pt.when(pt.col("_alignTotalReads").gt(pt.lit(0))).then(
+				pt.col("gapFilledReads").cast("Double").truediv(pt.col("_alignTotalReads").cast("Double"))
+			).otherwise(pt.lit(0.0)).alias("gapFilledReadFraction"))
+	}
 	rdf := ptWf.frame({
 		file: analyzeCmd.getFile("out.reports.tsv"),
 		xsvType: "tsv"
 	}, { id: "reportsTable", inferSchema: false }).
 		select(rdfSelect...).
-		withColumns(
-			pt.when(pt.col("_alignTotalReads").gt(pt.lit(0))).then(
-				pt.col("ntIndelReads").cast("Double").truediv(pt.col("_alignTotalReads").cast("Double"))
-			).otherwise(pt.lit(0.0)).alias("ntIndelReadFraction"),
-			pt.col("_readsInVariants").plus(pt.col("lowCoverageReads")).alias("_assembleReads")
-		).
+		withColumns(rdfDerived...).
 		withColumns(
 			pt.when(pt.col("_assembleReads").gt(pt.lit(0))).then(
 				pt.col("lowCoverageReads").cast("Double").truediv(pt.col("_assembleReads").cast("Double"))
@@ -806,11 +836,23 @@ self.body(func(inputs) {
 		file: aaVariantsFile,
 		xsvType: "tsv"
 	}, { id: "aaVariantsMeta", inferSchema: false })
+	// mitool leaves aaSequenceAssembled empty when the assembled span does not start and end on
+	// codon borders. The codons the reads cover are then the uppercase letters of the imputed aa.
+	if hasImputation && !featureGapped {
+		aaMetaDf = aaMetaDf.withColumns(
+			pt.when(pt.col("aaSequenceAssembled").fillNull("").eq(pt.lit(""))).
+				then(pt.col("aaSequenceImputed").strReplace("[a-z]", "", { replaceAll: true })).
+				otherwise(pt.col("aaSequenceAssembled")).alias("aaSequenceAssembled")
+		)
+	}
 	// One row per aa key (an aa key can repeat across parents); "true" > "false", so max
 	// is "true" when any row has a stop.
+	// Under an assembling feature the main sequence is the assembled span; with a gap between
+	// the pieces it is the imputed whole. The stop check reads the main sequence.
+	mainAa := featureGapped ? "aaSequenceImputed" : (hasImputation ? "aaSequenceAssembled" : "aaSequence")
 	aaStop := aaMetaDf.select(
 		pt.col("aaVariantKey"),
-		pt.when(pt.col("aaSequence").strContains("*", { literal: true })).
+		pt.when(pt.col(mainAa).strContains("*", { literal: true })).
 			then(pt.lit("true")).otherwise(pt.lit("false")).alias("aaHasStop")
 	).groupBy("aaVariantKey").agg(pt.col("aaHasStop").max().alias("aaHasStop"))
 	// aaHasStop "" = unknown: empty aa key, or aa key absent from this sample's aa table.
@@ -837,6 +879,9 @@ self.body(func(inputs) {
 	if exportNt {
 		ntRegionCols := is_undefined(params.ntRegionCols) ? [] : params.ntRegionCols
 		ntWideSelect := [pt.col("variantKey"), pt.col("ntSequence"), pt.col("mutations"), pt.col("mutationCount")]
+		if hasImputation {
+			ntWideSelect = append(ntWideSelect, pt.col("ntSequenceAssembled"), pt.col("ntSequenceImputed"))
+		}
 		for rn in ntRegionCols {
 			ntWideSelect = append(ntWideSelect, pt.col("nSeq" + rn))
 		}
@@ -849,6 +894,9 @@ self.body(func(inputs) {
 		pt.col("knownAaKey")
 	).save("aaKeys.parquet")
 	aaWideSelect := [pt.col("aaVariantKey"), pt.col("aaSequence"), pt.col("mutations"), pt.col("mutationCount")]
+	if hasImputation {
+		aaWideSelect = append(aaWideSelect, pt.col("aaSequenceAssembled"), pt.col("aaSequenceImputed"))
+	}
 	for rn in aaRegionCols {
 		aaWideSelect = append(aaWideSelect, pt.col("aaSeq" + rn))
 	}

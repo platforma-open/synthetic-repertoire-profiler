@@ -117,6 +117,21 @@ linkNtRows := func(ntKeys, opts) {
 	return ntKeys.filter(pt.lit(false))
 }
 
+// Under an assembling feature the main sequence is the assembled span, as MiXCR keys and shows
+// it; with imputation the whole variant (parent letters in lowercase) rides along. When the read
+// part has a gap it is not one sequence: the imputed whole is the main sequence then, and there is
+// no separate imputed column.
+mainSequenceColumn := func(level, opts) {
+	if opts.gapped {
+		return level + "SequenceImputed"
+	}
+	return opts.assembled ? level + "SequenceAssembled" : level + "Sequence"
+}
+
+imputeFull := func(opts) {
+	return opts.imputeFull && !opts.gapped
+}
+
 // addNtBucket plans the nt job of one key bucket (rows by variantKey), which runs only with
 // exportNt. Saves ntProperties.parquet, ntLabelIn.parquet and parentNt.parquet. Returns the saved
 // files by output name (properties, labelIn, parent).
@@ -143,10 +158,11 @@ addNtBucket := func(wf, maps, sampleKeys, keep, opts) {
 			pt.col("_aaKnown").max().alias("_aaKnown")
 		)
 
-	ntWideCols := ["ntSequence", "mutations", "mutationCount"]
+	mainNt := mainSequenceColumn("nt", opts)
+	ntWideCols := [mainNt, "mutations", "mutationCount"]
 	ntWideSelect := [
 		pt.col("variantKey"),
-		pt.col("ntSequence").alias("sequence"),
+		pt.col(mainNt).cast("String").alias("sequence"),
 		pt.col("mutations").cast("String").alias("mutations"),
 		pt.col("mutationCount").cast("Int").alias("mutationCount")
 	]
@@ -162,6 +178,11 @@ addNtBucket := func(wf, maps, sampleKeys, keep, opts) {
 	]
 	if opts.hasUmi {
 		ntSelect = append(ntSelect, pt.col("uniqueMoleculeCountSum"), pt.col("uniqueMoleculeFractionMean"))
+	}
+	if imputeFull(opts) {
+		ntWideCols = append(ntWideCols, "ntSequenceImputed")
+		ntWideSelect = append(ntWideSelect, pt.col("ntSequenceImputed").cast("String").alias("sequenceImputed"))
+		ntSelect = append(ntSelect, pt.col("sequenceImputed"))
 	}
 	for rn in opts.ntRegionCols {
 		ntWideCols = append(ntWideCols, "nSeq" + rn)
@@ -205,10 +226,11 @@ addAaBucket := func(wf, maps, sampleKeys, keep, opts) {
 	}, false)
 
 	// Metadata keyed by aaVariantKey, aliased to variantKey on output.
-	aaWideCols := ["aaSequence", "mutations", "mutationCount"]
+	mainAa := mainSequenceColumn("aa", opts)
+	aaWideCols := [mainAa, "mutations", "mutationCount"]
 	aaWideSelect := [
 		pt.col("aaVariantKey"),
-		pt.col("aaSequence").alias("sequence"),
+		pt.col(mainAa).cast("String").alias("sequence"),
 		pt.col("mutations").cast("String").alias("mutations"),
 		pt.col("mutationCount").cast("Int").alias("mutationCount")
 	]
@@ -233,6 +255,12 @@ addAaBucket := func(wf, maps, sampleKeys, keep, opts) {
 	]
 	if opts.hasUmi {
 		aaSelect = append(aaSelect, pt.col("uniqueMoleculeCountSum"), pt.col("uniqueMoleculeFractionMean"))
+	}
+	if imputeFull(opts) {
+		aaWideCols = append(aaWideCols, "aaSequenceImputed")
+		aaWideSelect = append(aaWideSelect, pt.col("aaSequenceImputed").cast("String").alias("sequenceImputed"))
+		aaMetaSelect = append(aaMetaSelect, pt.col("sequenceImputed"))
+		aaSelect = append(aaSelect, pt.col("sequenceImputed"))
 	}
 	for rn in opts.aaRegionCols {
 		aaWideCols = append(aaWideCols, "aaSeq" + rn)

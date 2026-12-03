@@ -15,7 +15,11 @@ Two modes:
 
   No `--scheme`: the whole parent is one V-domain. The overlay names its regions
   FR1..FR4 on the `vdj` scheme with a `VDJRegion` complete feature. This is the
-  whole-dataset `vdjAutoDetect` path.
+  whole-dataset `vdjAutoDetect` path. `--assembling-feature` (a `FIRST:LAST` preset such
+  as `CDR1:FR4`, or MiXCR-syntax pieces such as `CDR1Begin:FR3Begin(+16),FR3Begin(+29):CDR3End`)
+  marks every region it does not reach `imputed`, and writes the unread positions inside the
+  other regions as `imputedWindows`. mitool fills both from the parent and does not require
+  reads to cover them.
 
   With `--scheme` (per-parent region list, each region's `autoDetect` / `ignored`
   flagged): only the auto-detect V-domains are subdivided by germline. Each one becomes
@@ -176,6 +180,127 @@ def domain_regions(label, v, j, v_len, shift):
     return regions
 
 
+POINT = re.compile(r"^([A-Za-z0-9_]+?)(Begin|End)(?:\(([+-]?\d+)\))?$")
+REGION = re.compile(r"^[A-Za-z0-9_]+$")
+
+
+def feature_pieces(feature):
+    """The pieces of a feature in MiXCR's syntax, as (text, (region, edge, offset), (...)).
+    `FIRSTBegin(+n):LASTEnd(-m)` pieces are joined by commas; a preset `FIRST:LAST` is the
+    piece `FIRSTBegin:LASTEnd`. None for `Full`. Mirrors the model's assemblingFeaturePieces."""
+    text = re.sub(r"\s+", "", feature)
+    if text == "Full":
+        return None
+
+    def fail(part):
+        raise ValueError(f'Assembling feature "{feature}": cannot read "{part}". Write pieces like '
+                         f"CDR1Begin:FR3Begin(+16), joined by commas.")
+
+    def point(part, t):
+        m = POINT.match(t)
+        if not m:
+            fail(part)
+        return (t, m.group(1), m.group(2), int(m.group(3) or 0))
+
+    pieces = []
+    for part in text.split(","):
+        ends = part.split(":")
+        if len(ends) != 2:
+            fail(part)
+        if all(REGION.match(e) and not POINT.match(e) for e in ends):
+            ends = [f"{ends[0]}Begin", f"{ends[1]}End"]
+        pieces.append((part, point(part, ends[0]), point(part, ends[1])))
+    return pieces
+
+
+def resolve_coverage(feature, regions, length):
+    """Resolves a feature against one parent's top-level regions: (imputed region names,
+    unread windows as [begin, end) pairs). A region no piece reaches is imputed; every other
+    unread position is part of a window. Raises ValueError like the model's resolveCoverage."""
+    pieces = feature_pieces(feature)
+    if pieces is None:
+        return [], []
+
+    def err(msg):
+        return ValueError(f'Assembling feature "{feature}": {msg}')
+
+    by_name = {r["name"]: r for r in regions}
+
+    def pos(p):
+        text, name, edge, offset = p
+        r = by_name.get(name)
+        if r is None:
+            raise err(f"reference point {text}: the parent has no region named {name}.")
+        at = (r["begin"] if edge == "Begin" else r["end"]) + offset
+        if at < 0 or at > length:
+            raise err(f"reference point {text} falls outside the parent (0..{length}).")
+        return at
+
+    spans = []
+    for text, a, b in pieces:
+        begin, end = pos(a), pos(b)
+        if begin >= end:
+            raise err(f"piece {text} is empty or reversed.")
+        spans.append((begin, end, text))
+    spans.sort()
+    for x, y in zip(spans, spans[1:]):
+        if x[1] > y[0]:
+            raise err(f"pieces {x[2]} and {y[2]} overlap.")
+
+    covered = [False] * length
+    for begin, end, _ in spans:
+        for i in range(begin, end):
+            covered[i] = True
+    imputed = [r for r in regions if not any(covered[r["begin"]:r["end"]])]
+    unread = [not covered[i] and not any(r["begin"] <= i < r["end"] for r in imputed)
+              for i in range(length)]
+    windows, i = [], 0
+    while i < length:
+        if not unread[i]:
+            i += 1
+            continue
+        j = i
+        while j < length and unread[j]:
+            j += 1
+        windows.append([i, j])
+        i = j
+    for b, e in windows:
+        cut = next((r for r in regions if r.get("ignored") and r["begin"] < e and b < r["end"]), None)
+        if cut:
+            raise err(f"the unread window [{b}, {e}) cuts the ignored region {cut['name']}, "
+                      f"which reads must cover.")
+    return [r["name"] for r in imputed], windows
+
+
+def split_names(regions, imputed, windows):
+    """The regions, not imputed, that an unread window cuts."""
+    return [r["name"] for r in regions if r["name"] not in imputed
+            and any(b < r["end"] and r["begin"] < e for b, e in windows)]
+
+
+def apply_assembling_feature(label, parent_obj, length, feature, expected=None):
+    """Marks the imputed regions of [parent_obj] and adds its unread windows, if any.
+    [expected] is (imputed, split) as the workflow declared its columns, from the region names
+    alone; the real coordinates must give the same, or a column would be missing or mislabelled."""
+    try:
+        imputed, windows = resolve_coverage(feature, parent_obj["regions"], length)
+    except ValueError as e:
+        die(f"{label}: {e}")
+    if expected is not None:
+        got = (imputed, split_names(parent_obj["regions"], imputed, windows))
+        if [sorted(x) for x in got] != [sorted(x) for x in expected]:
+            die(f"{label}: assembling feature '{feature}' imputes {got[0] or 'nothing'} and cuts "
+                f"{got[1] or 'nothing'}, but from its names it should impute {expected[0] or 'nothing'} "
+                f"and cut {expected[1] or 'nothing'}. An offset reaches past the next region border; "
+                f"name the point from the region it falls in.")
+    for r in parent_obj["regions"]:
+        if r["name"] in imputed:
+            r["imputed"] = True
+    if windows:
+        parent_obj["imputedWindows"] = [{"begin": b, "end": e} for b, e in windows]
+    return parent_obj
+
+
 def write_fasta(path, records):
     with open(path, "w", encoding="utf-8") as fh:
         for name, seq in records:
@@ -238,7 +363,7 @@ def cmd_split(args):
             v_seq, j_seq, offset = split_domain(f"parent '{pid}'", seq)
             v_records.append((f"{pid}_Vgene", v_seq))
             j_records.append((f"{pid}_Jgene", j_seq))
-            splits[pid] = {"vLen": offset}
+            splits[pid] = {"vLen": offset, "length": len(seq)}
 
     write_fasta(args.v_out, v_records)
     write_fasta(args.j_out, j_records)
@@ -262,7 +387,19 @@ def load_anchors(path):
     return v_anchors, j_anchors
 
 
+def expected_names(args):
+    """(imputed, split) the workflow expects, or None when it passed none."""
+    imp = getattr(args, "expect_imputed", None)
+    spl = getattr(args, "expect_split", None)
+    if imp is None and spl is None:
+        return None
+    names = lambda v: [n for n in (v or "").split(",") if n]
+    return names(imp), names(spl)
+
+
 def cmd_assemble(args):
+    if args.scheme and args.assembling_feature:
+        die("--assembling-feature applies to a single V-domain; it cannot be used with --scheme (scFv).")
     v_anchors, j_anchors = load_anchors(args.library)
     with open(args.splits, encoding="utf-8") as fh:
         splits = json.load(fh)
@@ -314,6 +451,10 @@ def cmd_assemble(args):
                 "completeFeatureName": "VDJRegion",
                 "regions": regions,
             }
+            if args.assembling_feature:
+                length = int(split.get("length", regions[-1]["end"]))
+                apply_assembling_feature(f"parent '{pid}'", parents[pid], length,
+                                         args.assembling_feature, expected_names(args))
 
     with open(args.out, "w", encoding="utf-8") as fh:
         json.dump({"version": 1, "parents": parents}, fh)
@@ -336,6 +477,13 @@ def main():
     p_asm.add_argument("--splits", required=True)
     p_asm.add_argument("--out", required=True)
     p_asm.add_argument("--scheme", help="scFv region scheme; pass through non-auto regions")
+    p_asm.add_argument("--assembling-feature", dest="assembling_feature",
+                       help="a FIRST:LAST preset or MiXCR-syntax pieces; what it does not cover is imputed "
+                            "(no --scheme only)")
+    p_asm.add_argument("--expect-imputed", dest="expect_imputed",
+                       help="comma-separated regions the workflow declared imputed")
+    p_asm.add_argument("--expect-split", dest="expect_split",
+                       help="comma-separated regions the workflow declared cut by a window")
     p_asm.set_defaults(func=cmd_assemble)
 
     args = parser.parse_args()

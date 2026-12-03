@@ -7,10 +7,12 @@
     "fmt": "ts-builder format",
     "check": "ts-builder check --target block-test",
     "test": "vitest run --passWithNoTests",
-    "test:golden": "vitest run --config vitest.golden.config.mts"
+    "test:golden": "vitest run --config vitest.golden.config.mts",
+    "test:e2e": "vitest run --config vitest.e2e.config.mts"
   },
   "dependencies": {
-    "@platforma-open/milaboratories.samples-and-data": "^1.20.0",
+    "@platforma-open/milaboratories.clonotype-browser-3": "2.3.2",
+    "@platforma-open/milaboratories.samples-and-data": "2.15.0",
     "@platforma-open/milaboratories.table": "^1.1.4",
     "@platforma-sdk/model": "catalog:",
     "this-block": "workspace:@platforma-open/milaboratories.synthetic-repertoire-profiler.block@*"

@@ -43,6 +43,27 @@ const REGIONS = [
   { name: "FR3", length: 60 },
   { name: "CDR3", length: 30 },
 ];
+// A heavy-chain V-domain scheme over the same parents, for the assembling feature, which applies
+// only to a VDJ scheme. Fixture variants by region: m5 in FR1, m20 and stop30 in FR2, m40 in
+// CDR2, m60/m61 in FR3, m70 in FR4.
+const VDJ_REGIONS: Partial<BlockData> = {
+  exportNt: true,
+  parentRegions: ["P1", "P2"].map((parentId) => ({
+    parentId,
+    scheme: "vdj",
+    completeFeatureName: "VDJRegion",
+    chain: "IGHeavy",
+    regions: [
+      { name: "FR1", length: 30 },
+      { name: "CDR1", length: 24 },
+      { name: "FR2", length: 45 },
+      { name: "CDR2", length: 30 },
+      { name: "FR3", length: 60 },
+      { name: "CDR3", length: 15 },
+      { name: "FR4", length: 15 },
+    ],
+  })),
+};
 // known_aa.tsv: K1-K4 occur in the reads, K5-K6 do not.
 const KNOWN_AA: Partial<BlockData> = {
   knownAaColumns: [
@@ -170,6 +191,27 @@ const SCENARIOS: Scenario[] = [
     knownAa: true,
     knownNt: true,
     samples: ["s1"],
+  },
+  {
+    // FR1 is filled from the parent: p1_m5 joins p1_parent, p1_m5_m40 keeps only m40. The
+    // Imputed columns carry FR1 and the whole variant.
+    name: "assembling-cdr1-fr4",
+    args: { ...VDJ_REGIONS, assemblingFeature: "CDR1:FR4", imputeGermline: true },
+  },
+  {
+    // FR4 is filled from the parent, so p2_m70 joins p2_parent; no Imputed columns.
+    name: "assembling-fr1-cdr3",
+    args: { ...VDJ_REGIONS, assemblingFeature: "FR1:CDR3", imputeGermline: false },
+  },
+  {
+    // An unread window over nt 57-65 of FR2 holds m20: p1_m20 and p2_m20 join their parents.
+    // The read part has a gap, so the main sequence is the imputed whole.
+    name: "assembling-custom-window",
+    args: {
+      ...VDJ_REGIONS,
+      assemblingFeature: "Custom",
+      customAssemblingFeature: "FR1Begin:FR2Begin(+3),FR2Begin(+12):FR4End",
+    },
   },
 ];
 

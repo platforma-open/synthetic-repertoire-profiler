@@ -136,10 +136,19 @@ wf.body(func(args) {
 	parentRegionsFile := undefined
 	if args.vdjAutoDetect {
 		rc = regionConfig.vdjAuto()
+		// The overlay is built at run time, so the imputed and split names come from the
+		// feature's names; the assemble step checks them against the real coordinates.
+		fr := regionConfig.featureRegions(args.assemblingFeature)
+		rc.imputedNames = fr.imputed
+		rc.splitNames = fr.split
+		rc.gapped = fr.gapped
 		autoRun := render.create(vdjAutoRegionsTpl, {
 			parentFastaStr: parentFastaStr,
 			parentFile: parentFile,
-			scheme: undefined
+			scheme: undefined,
+			assemblingFeature: args.assemblingFeature,
+			expectedImputed: is_undefined(args.assemblingFeature) ? undefined : fr.imputed,
+			expectedSplit: is_undefined(args.assemblingFeature) ? undefined : fr.split
 		})
 		parentRegionsFile = autoRun.output("parentRegionsJson", 24 * 60 * 60 * 1000)
 	} else if !is_undefined(args.autoRegionScheme) {
@@ -158,6 +167,32 @@ wf.body(func(args) {
 	// Gates the molecule columns. Must match the workflow's own hasUmi: an Xsv spec
 	// naming a column the parquet does not carry fails the import.
 	hasUmi := !is_undefined(args.umi)
+
+	// Assembling feature: the model sends it only for a range other than the whole parent.
+	// Regions outside it are masked by mitool; their columns are imported only with
+	// imputation, as "Imputed" columns.
+	// A region a window cuts is treated like an imputed one: its column holds parent letters.
+	// When the pieces leave a gap between them, the read part is not one sequence, so the main
+	// sequence is the imputed whole (the model turns imputation on for such a feature).
+	// A feature that imputes no region and cuts none (for example `FR1Begin:FR4End`) changes nothing:
+	// mitool writes no imputed columns then, so the run is read as Full.
+	hasImputation := !is_undefined(args.assemblingFeature) && (len(rc.imputedNames) > 0 || len(rc.splitNames) > 0)
+	imputeGermline := hasImputation && !is_undefined(args.imputeGermline) && args.imputeGermline
+	gapped := hasImputation && rc.gapped
+	imputedNames := rc.imputedNames + rc.splitNames
+	ntRegionNames := regionConfig.importedRegionNames(rc.ntRegionNames, imputedNames, imputeGermline)
+	aaRegionNames := regionConfig.importedRegionNames(rc.aaRegionNames, imputedNames, imputeGermline)
+	imputationColumns := undefined
+	if hasImputation {
+		featureLabel := regionConfig.assemblingFeatureLabel(args.assemblingFeature)
+		imputationColumns = {
+			label: featureLabel.label,
+			description: featureLabel.description,
+			imputedNames: imputedNames,
+			imputeFull: imputeGermline,
+			gapped: gapped
+		}
+	}
 
 	// Modality: one pipeline produces two genuinely different kinds of repertoire —
 	// a VDJ one from antibody/TCR parents, a general amplicon one from designed
@@ -213,8 +248,11 @@ wf.body(func(args) {
 		parentRegionsJson: parentRegionsJson,
 		parentRegionsFile: parentRegionsFile,
 		emitRegionAnnotation: rc.hasRegions,
-		ntRegionCols: rc.ntRegionNames,
-		aaRegionCols: rc.aaRegionNames,
+		ntRegionCols: ntRegionNames,
+		aaRegionCols: aaRegionNames,
+		// Absent without an assembling feature, so such a run's per-sample params are unchanged.
+		hasImputation: hasImputation ? true : undefined,
+		hasGapFill: gapped ? true : undefined,
 		knownNtFile: knownNtFile,
 		knownAaFile: knownAaFile,
 		knownNtIdColumn: args.knownNtIdColumn,
@@ -451,20 +489,23 @@ wf.body(func(args) {
 		ntWideData: exportNt ? perSampleResults.outputData("ntWide") : smart.createNullResource(),
 		aaKeysData: perSampleResults.outputData("aaKeys"),
 		aaWideData: perSampleResults.outputData("aaWide"),
-		ntRegionCols: rc.ntRegionNames,
-		aaRegionCols: rc.aaRegionNames,
+		ntRegionCols: ntRegionNames,
+		aaRegionCols: aaRegionNames,
 		hasUmi: hasUmi,
 		exportNt: exportNt,
 		exportOnlyKnown: exportOnlyKnown,
 		hasNtKnown: hasNtKnown,
-		aggBuckets: args.aggBuckets
+		aggBuckets: args.aggBuckets,
+		assembled: hasImputation,
+		imputeFull: imputeGermline,
+		gapped: gapped
 	})
 	// The variant label comes from its own Parquet table (variantKey, variantLabel); the
 	// other per-variant columns from the properties table. One result map holds both.
 	importProps := func(file, labelFile, axis, isAa, regionNames) {
 		propCols := []
 		labelCols := []
-		for c in columnSpecs.aggregatedColumns(isAa ? "aminoacid" : "nucleotide", isAa, regionNames, rc.completeFeatureName, hasUmi, regionChains, chainIds) {
+		for c in columnSpecs.aggregatedColumns(isAa ? "aminoacid" : "nucleotide", isAa, regionNames, rc.completeFeatureName, hasUmi, regionChains, chainIds, imputationColumns) {
 			if c.column == "variantLabel" {
 				labelCols = append(labelCols, c)
 			} else {
@@ -499,9 +540,9 @@ wf.body(func(args) {
 	// entirely otherwise — nothing downstream consumes them).
 	ntPropsCols := undefined
 	if exportNt {
-		ntPropsCols = importProps(ntPropsFile, aggVarsRun.output("ntLabels"), ntVariantAxis, false, rc.ntRegionNames)
+		ntPropsCols = importProps(ntPropsFile, aggVarsRun.output("ntLabels"), ntVariantAxis, false, ntRegionNames)
 	}
-	aaPropsCols := importProps(aaPropsFile, aggVarsRun.output("aaLabels"), aaVariantAxis, true, rc.aaRegionNames)
+	aaPropsCols := importProps(aaPropsFile, aggVarsRun.output("aaLabels"), aaVariantAxis, true, aaRegionNames)
 
 	// State matrix [variantKey, parentId, position] -> state, deduped cross-sample.
 	// aa follows exportStateMatrix, nt exportNtStateMatrix; a level that is off has a null
@@ -1173,7 +1214,7 @@ wf.body(func(args) {
 	qcColumns := xsv.importFile(
 		qcRun.output("qcTable"),
 		"tsv",
-		columnSpecs.qcColumns(sampleAxisSpec, hasUmi),
+		columnSpecs.qcColumns(sampleAxisSpec, hasUmi, hasImputation, gapped),
 		{ splitDataAndSpec: true }
 	)
 	qcPfBuilder := pframes.pFrameBuilder()

@@ -19,6 +19,7 @@ import {
   parseResourceMap,
 } from "@platforma-sdk/model";
 import type {
+  AssemblingFeature,
   FrameShiftMode,
   ParentInputMode,
   ParentRegionConfig,
@@ -29,6 +30,14 @@ import type {
 } from "@platforma-open/milaboratories.synthetic-repertoire-profiler.kind";
 import { kind } from "@platforma-open/milaboratories.synthetic-repertoire-profiler.kind";
 import type { PatternParts, UmiSpec } from "./pattern";
+import type { Coverage } from "./assemblingFeature";
+import {
+  assemblingFeatureApplies,
+  coverageByParent,
+  customAssemblingFeatureError,
+  leavesNothing,
+  requestedAssemblingFeature,
+} from "./assemblingFeature";
 import { parseParentFasta } from "./parentFasta";
 import { parsePattern, patternUmiSpec } from "./pattern";
 
@@ -36,6 +45,14 @@ export { parsePattern, patternHasUmi, patternUmiSpec } from "./pattern";
 export type { LengthRange, PatternHalf, PatternParts, UmiSpec } from "./pattern";
 export { parseParentFasta } from "./parentFasta";
 export { alignmentBarParts } from "./alignmentBar";
+export {
+  assemblingFeaturePieces,
+  customAssemblingFeatureError,
+  resolveCoverage,
+  assemblingFeatureApplies,
+  assemblingFeatureLabel,
+} from "./assemblingFeature";
+export { ASSEMBLING_FEATURES } from "@platforma-open/milaboratories.synthetic-repertoire-profiler.kind";
 export type { AlignmentBarPart, AlignReport, ParseReport } from "./alignmentBar";
 export type { ParsedParent } from "./parentFasta";
 
@@ -43,6 +60,7 @@ export type { ParsedParent } from "./parentFasta";
 // contract, so the kind declares them. Re-exported here because the UI reads
 // them from the model, and only the model is on its import path.
 export type {
+  AssemblingFeature,
   FrameShiftMode,
   ParentInputMode,
   ParentRegionConfig,
@@ -306,6 +324,7 @@ type Span = {
   begin: number;
   end: number;
   ignored?: boolean;
+  imputed?: boolean;
   autoDetect?: boolean;
   children?: Span[];
 };
@@ -316,6 +335,7 @@ type Span = {
 export function buildParentRegionsJson(
   configs: ParentRegionConfig[] | undefined,
   parentLengths?: Map<string, number>,
+  coverage?: Map<string, Coverage>,
 ): string | undefined {
   const parents: Record<
     string,
@@ -323,6 +343,7 @@ export function buildParentRegionsJson(
       scheme: RegionScheme;
       completeFeatureName?: string;
       regions: Span[];
+      imputedWindows?: { begin: number; end: number }[];
     }
   > = Object.create(null); // parent ids are user text: `toString`/`__proto__` must be plain keys
   for (const c of configs ?? []) {
@@ -354,7 +375,10 @@ export function buildParentRegionsJson(
       // `ignored` / `autoDetect` are emitted only when true, so an existing config without
       // either produces a byte-identical overlay and its cached run still matches.
       const span: Span = { name, begin, end };
-      if (r.ignored) span.ignored = true;
+      // Outside the assembling feature: imputed rather than ignored, since the range decides
+      // which regions reads must cover. Emitted only when true, like `ignored`.
+      if (coverage?.get(c.parentId)?.imputed.includes(name)) span.imputed = true;
+      else if (r.ignored) span.ignored = true;
       if (r.autoDetect) {
         if (r.ignored)
           throw new Error(
@@ -380,7 +404,8 @@ export function buildParentRegionsJson(
         const childBegin = childPos;
         childPos += child.length;
         const childSpan: Span = { name: childName, begin: childBegin, end: childPos };
-        if (child.ignored) childSpan.ignored = true;
+        // An imputed region is filled from the parent already; mitool refuses an ignored child there.
+        if (child.ignored && !span.imputed) childSpan.ignored = true;
         return childSpan;
       });
       if (childPos !== end)
@@ -418,6 +443,10 @@ export function buildParentRegionsJson(
       completeFeatureName: af,
       regions: c.scheme === "none" ? [] : regions,
     };
+    // Emitted only when present, so an overlay without windows keeps its exact bytes.
+    const windows = coverage?.get(c.parentId)?.windows ?? [];
+    if (windows.length > 0)
+      parents[c.parentId].imputedWindows = windows.map(([begin, end]) => ({ begin, end }));
   }
   return Object.keys(parents).length === 0 ? undefined : JSON.stringify({ version: 1, parents });
 }
@@ -462,6 +491,17 @@ export type BlockData = {
   // Set = the variant axis carries vdj/chain, with the receptor and recombination
   // derived from it. Ignored under `amplicon`. See variantScopeDomain in the workflow.
   chain?: ChainId;
+
+  // The part of a VDJ parent variants are assembled from ("Full" = the whole parent).
+  // Regions outside it are masked to the parent and need not be covered by reads. Applies
+  // only to a single-domain VDJ run (assemblingFeatureApplies); ignored otherwise.
+  assemblingFeature: AssemblingFeature;
+  // The feature in MiXCR syntax when assemblingFeature is "Custom", for example
+  // `CDR1Begin:FR3Begin(+16),FR3Begin(+29):CDR3End` for mates that leave a gap inside FR3.
+  customAssemblingFeature?: string;
+  // Also write the regions outside the assembling feature, filled from the parent, as
+  // "Imputed" columns, plus the imputed whole sequence. Meaningful only with a range.
+  imputeGermline: boolean;
 
   // Optional known-variant set(s) — TSV with arbitrary headers, nt and/or aa.
   // May supply one, both, or neither. The columns are user-mapped (the format
@@ -633,6 +673,13 @@ export type BlockArgs = {
   // its vdj/chain. Absent when no region is chain-tagged. Not in the mitool overlay
   // (mitool would reject an unknown field) — a separate channel.
   regionChains?: Record<string, ChainId>;
+  // The feature the variants are assembled from: a FIRST:LAST preset, or MiXCR-syntax pieces for a
+  // custom one; absent = the whole parent. With
+  // vdjAutoDetect the workflow passes it to germline inference; with manual schemes the
+  // imputed flags are already in parentRegionsJson.
+  assemblingFeature?: string;
+  // `true` or absent: write the imputed columns. Only with assemblingFeature.
+  imputeGermline?: true;
   knownNtFileHandle?: ImportFileHandle;
   knownAaFileHandle?: ImportFileHandle;
   // User-mapped known-set columns. ID/Sequence names go to mitool's
@@ -711,7 +758,8 @@ type LateInitFields =
   | "knownVariantsNtTableState";
 type BlockDataV13 = Omit<BlockDataV14, LateInitFields> &
   Partial<Pick<BlockDataV14, LateInitFields>>;
-type BlockDataV14 = Omit<BlockData, "graphStateStateHeatmapPerSample" | "stateHeatmapTab">;
+type BlockDataV14 = Omit<BlockDataV17, "graphStateStateHeatmapPerSample" | "stateHeatmapTab">;
+type BlockDataV17 = Omit<BlockData, "assemblingFeature" | "imputeGermline">;
 
 export const DEFAULT_MUTATION_HISTOGRAM_GRAPH_STATE: GraphMakerState = {
   title: "Mutation Distribution",
@@ -887,24 +935,30 @@ const dataModel = new DataModelBuilder({ kind })
     graphStateStateHeatmap: v13.graphStateStateHeatmap ?? { ...DEFAULT_STATE_HEATMAP_GRAPH_STATE },
     knownVariantsNtTableState: v13.knownVariantsNtTableState ?? createPlDataTableStateV2(),
   }))
-  .migrate<BlockData>("v15", (v14) => ({
+  .migrate<BlockDataV17>("v15", (v14) => ({
     ...v14,
     graphStateStateHeatmapPerSample: { ...DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE },
     stateHeatmapTab: "pooled",
   }))
-  .migrate<BlockData>("v16", (v15) => ({
+  .migrate<BlockDataV17>("v16", (v15) => ({
     ...v15,
     graphStateStateHeatmap: withSticky(v15.graphStateStateHeatmap, { stickyAxes: true }),
     graphStateStateHeatmapPerSample: withSticky(v15.graphStateStateHeatmapPerSample, {
       stickyAxes: true,
     }),
   }))
-  .migrate<BlockData>("v17", (v16) => ({
+  .migrate<BlockDataV17>("v17", (v16) => ({
     ...v16,
     graphStateStateHeatmap: withSticky(v16.graphStateStateHeatmap, { stickyLegend: true }),
     graphStateStateHeatmapPerSample: withSticky(v16.graphStateStateHeatmapPerSample, {
       stickyLegend: true,
     }),
+  }))
+  // Existing projects assembled the whole parent, so they keep doing so.
+  .migrate<BlockData>("v18", (v17) => ({
+    ...v17,
+    assemblingFeature: "Full" as const,
+    imputeGermline: false,
   }))
   // The first group of fields is the kind's init-params contract, field for
   // field, and
@@ -922,6 +976,9 @@ const dataModel = new DataModelBuilder({ kind })
     parentRegions: params?.parentRegions,
     vdjAutoDetect: params?.vdjAutoDetect ?? false,
     chain: params?.chain,
+    assemblingFeature: params?.assemblingFeature ?? "Full",
+    customAssemblingFeature: params?.customAssemblingFeature,
+    imputeGermline: params?.imputeGermline ?? false,
     exportNt: params?.exportNt ?? false,
     exportOnlyKnown: params?.exportOnlyKnown,
     exportStateMatrix: params?.exportStateMatrix ?? true,
@@ -978,6 +1035,55 @@ const MIN_UMI_LENGTH = 8;
 /** The `BlockData` fields [validateUmiSettings] reads. */
 export type UmiSettings = Pick<BlockData, "minReadsPerConsensus" | "minUmiQuality">;
 
+/** The `BlockData` fields [assemblingFeatureIssue] reads. */
+export type AssemblingFeatureSettings = Pick<
+  BlockData,
+  | "assemblingFeature"
+  | "customAssemblingFeature"
+  | "vdjAutoDetect"
+  | "parentRegions"
+  | "parentInputMode"
+  | "parentSequence"
+>;
+
+/**
+ * What is wrong with the assembling feature, or undefined. Checks the custom text, and for manual
+ * schemes resolves the feature against the drawn regions. Shown on the setting, and re-checked by
+ * `.args(...)` so the two cannot disagree.
+ */
+export function assemblingFeatureIssue(data: AssemblingFeatureSettings): string | undefined {
+  if (
+    data.assemblingFeature === "Full" ||
+    !assemblingFeatureApplies(data.vdjAutoDetect, data.parentRegions)
+  )
+    return undefined;
+  const isCustom = data.assemblingFeature === "Custom";
+  if (isCustom) {
+    const error = customAssemblingFeatureError(data.customAssemblingFeature, data.vdjAutoDetect);
+    if (error) return error;
+  }
+  // Germline auto-detect resolves the feature at run time, against regions not known here.
+  if (data.vdjAutoDetect) return undefined;
+  const feature = isCustom
+    ? data.customAssemblingFeature!.replace(/\s+/g, "")
+    : data.assemblingFeature;
+  try {
+    coverageByParent(data.parentRegions, feature, pastedParentLengths(data));
+    return undefined;
+  } catch (e) {
+    return (e as Error).message;
+  }
+}
+
+/** Parent lengths from a pasted FASTA; undefined for an uploaded file, which is read at run time. */
+function pastedParentLengths(
+  data: Pick<BlockData, "parentInputMode" | "parentSequence">,
+): Map<string, number> | undefined {
+  if (data.parentInputMode !== "fastaSequence") return undefined;
+  const parsed = parseParentFasta(data.parentSequence);
+  return parsed.length > 0 ? new Map(parsed.map((p) => [p.id, p.sequence.length])) : undefined;
+}
+
 /**
  * What is wrong with a tag pattern, or undefined. Shown on the tag-pattern field, and
  * re-checked by `.args(...)` so the field and the run gate cannot disagree.
@@ -990,9 +1096,9 @@ export function tagPatternError(tagPattern: string | undefined): string | undefi
   if (!parts)
     return (
       "Tag pattern is invalid. Each read must have the shape " +
-      "^[*][(UMI:N{min[:max]})][leftAnchor](R1:*|N{n}|N{min:max})[rightAnchor][>{trim}]*. " +
+      "^[*][(UMI:N{min[:max]})][leftAnchor](R1:[prefix]*|N{n}|N{min:max}[suffix])[rightAnchor][>{trim}]*. " +
       "UMI captures are optional; the insert (R) capture marks the region aligned to the " +
-      "parent. UMI tags are named UMI, UMI1, …; insert tags R1, R2, …. All defined tag " +
+      "parent. An anchor inside the capture (for example a primer) stays in the insert. UMI tags are named UMI, UMI1, …; insert tags R1, R2, …. All defined tag " +
       "names must be unique."
     );
 
@@ -1003,7 +1109,7 @@ export function tagPatternError(tagPattern: string | undefined): string | undefi
 
   const halves = parts.r2 ? [parts.r1, parts.r2] : [parts.r1];
   for (const half of halves)
-    for (const anchor of [half.leftAnchor, half.rightAnchor])
+    for (const anchor of [half.leftAnchor, half.rightAnchor, half.insertPrefix, half.insertSuffix])
       if (anchor && !DNA_IUPAC_RE.test(anchor))
         return (
           "Anchor sequences must use DNA letters or IUPAC codes only " +
@@ -1537,8 +1643,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
         ? parseParentFasta(data.parentSequence).map((p) => [p.id, p.sequence])
         : [],
     );
-    const parentLengths =
-      parentSeqs.size > 0 ? new Map([...parentSeqs].map(([id, s]) => [id, s.length])) : undefined;
+    const parentLengths = pastedParentLengths(data);
     // The scFv scheme is sugar: expand it into the equivalent auto-detect config (heavy +
     // ignored linker + light, each germline-detected) and run everything else unchanged.
     // Whole-dataset auto-detect ignores manual schemes, so skip expansion then — a saved scFv
@@ -1549,9 +1654,30 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // Whole-dataset `vdjAutoDetect` suppresses the overlay entirely (the workflow infers
     // every parent). Otherwise the overlay is built from the resolved regions, and serves
     // either mitool directly (manual) or the Python split/assemble as the germline scheme.
+    // Assembling feature: a stale value under a run it does not apply to (scFv, custom,
+    // amplicon) is ignored, as the panel hides the control there. `Full` changes nothing.
+    // "Custom" carries its own text in MiXCR syntax. It is resolved to coordinates here for manual
+    // schemes, and by the assemble step for germline auto-detect.
+    const applies =
+      data.assemblingFeature !== "Full" &&
+      assemblingFeatureApplies(data.vdjAutoDetect, data.parentRegions);
+    const isCustom = applies && data.assemblingFeature === "Custom";
+    const featureIssue = assemblingFeatureIssue(data);
+    if (featureIssue) throw new Error(featureIssue);
+    const requestedFeature = applies
+      ? requestedAssemblingFeature(data.assemblingFeature, data.customAssemblingFeature)
+      : undefined;
+    const resolvedCoverage =
+      requestedFeature && !data.vdjAutoDetect
+        ? coverageByParent(resolvedRegions, requestedFeature, parentLengths)
+        : undefined;
+    // A feature that leaves nothing to the parent (for example `FR1Begin:FR4End`) is a Full run.
+    const fullRun = resolvedCoverage !== undefined && leavesNothing(resolvedCoverage);
+    const assemblingFeature = fullRun ? undefined : requestedFeature;
+    const coverage = fullRun ? undefined : resolvedCoverage;
     const parentRegionsOverlay = data.vdjAutoDetect
       ? undefined
-      : buildParentRegionsJson(resolvedRegions, parentLengths);
+      : buildParentRegionsJson(resolvedRegions, parentLengths, coverage);
     // Per-domain germline auto-detect (an scFv run), distinct from whole-dataset vdjAutoDetect.
     const autoDetectActive = !data.vdjAutoDetect && hasAutoDetectRegion(resolvedRegions);
 
@@ -1613,6 +1739,11 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       // Per-region chain tags (scFv). Emitted only when a region is tagged, so a
       // non-scFv run's args stay byte-identical to before this field.
       regionChains: hasRegionChains ? regionChains : undefined,
+      // Absent for `Full`, so a run that does not use it keeps its args byte-identical.
+      assemblingFeature,
+      // A custom feature may leave a window, and then the imputed whole is the main sequence, so
+      // imputation is always on for it.
+      imputeGermline: assemblingFeature && (isCustom || data.imputeGermline) ? true : undefined,
       knownNtFileHandle: data.knownNtFileHandle,
       knownAaFileHandle: data.knownAaFileHandle,
       // Column mapping per level — suppressed when the level's file is absent.
@@ -1684,6 +1815,9 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     parentRegions: data.parentRegions,
     vdjAutoDetect: data.vdjAutoDetect,
     chain: data.chain,
+    assemblingFeature: data.assemblingFeature,
+    customAssemblingFeature: data.customAssemblingFeature,
+    imputeGermline: data.imputeGermline,
     exportNt: data.exportNt,
     exportOnlyKnown: data.exportOnlyKnown,
     exportStateMatrix: data.exportStateMatrix,
