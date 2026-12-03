@@ -11,3 +11,5 @@ software/**/*.tgz
 .DS_Store
 .vscode/sftp.json
 test-dry-run.json
+__pycache__/
+.idea/

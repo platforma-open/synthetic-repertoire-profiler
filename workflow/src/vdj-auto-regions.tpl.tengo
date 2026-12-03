@@ -18,6 +18,7 @@
 
 self := import("@platforma-sdk/workflow-tengo:tpl")
 exec := import("@platforma-sdk/workflow-tengo:exec")
+text := import("text")
 assets := import("@platforma-sdk/workflow-tengo:assets")
 
 repseqioSw := assets.importSoftware("@platforma-open/milaboratories.software-repseqio:main")
@@ -31,6 +32,13 @@ self.body(func(inputs) {
 	// scFv path: the drawn region scheme, marking which domains to subdivide. Absent for
 	// the whole-dataset path, where the whole parent is one V-domain.
 	scheme := inputs.scheme
+	// Whole-dataset path only: a FIRST:LAST preset or MiXCR-syntax pieces; what it does not
+	// cover is written `imputed` or as imputed windows. Absent = the whole parent is assembled.
+	// The expected names are what the workflow declared columns for; the assemble step stops
+	// the run when the real coordinates give other names.
+	assemblingFeature := inputs.assemblingFeature
+	expectedImputed := inputs.expectedImputed
+	expectedSplit := inputs.expectedSplit
 
 	// 1) Split each V-domain at mid-CDR3 into a V-half and a J-half; record the
 	//    split offset per domain (splits.json).
@@ -161,6 +169,11 @@ self.body(func(inputs) {
 		cpu(1).mem("2GiB")
 	if !is_undefined(scheme) {
 		assembleBuilder = assembleBuilder.writeFile("scheme.json", scheme).arg("--scheme").arg("scheme.json")
+	}
+	if !is_undefined(assemblingFeature) {
+		assembleBuilder = assembleBuilder.arg("--assembling-feature").arg(assemblingFeature).
+			arg("--expect-imputed").arg(text.join(expectedImputed, ",")).
+			arg("--expect-split").arg(text.join(expectedSplit, ","))
 	}
 	assembleRes := assembleBuilder.run()
 

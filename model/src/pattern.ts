@@ -13,6 +13,10 @@ export type PatternHalf = {
   insertName?: string; // e.g. "R1", "R2"
   leftAnchor: string; // may be empty
   rightAnchor: string; // may be empty
+  /** Sequence matched at the start / end of the R capture, and kept in the insert (for example a
+   *  primer that overlaps the parent): `(R1:ACGT*)`. Empty when absent. */
+  insertPrefix: string;
+  insertSuffix: string;
   rightTrim?: number;
   insertLength?: InsertLength;
   hasLeadingWildcard?: boolean; // pattern starts with `^*` before the (optional) UMI/anchor
@@ -32,7 +36,10 @@ export type PatternParts = {
 // R capture is valid when the read carries only UMI/flanks/spacer and the
 // insert lives on the other read:
 //
-//   [^][*][N{min[:max]}][(umiName:N{min[:max]})][leftAnchor][(insertName:*|N{n}|N{min:max})[rightAnchor]][>{trim}][*]
+//   [^][*][N{min[:max]}][(umiName:N{min[:max]})][leftAnchor][(insertName:[prefix]*|N{n}|N{min:max}[suffix])[rightAnchor]][>{trim}][*]
+//
+// An anchor outside the capture is trimmed off the insert; one inside it (prefix / suffix) is
+// matched the same way but kept, which matters when a primer overlaps the parent.
 //
 // The leading `^` (start-of-read anchor) and the trailing `*` (match-rest
 // wildcard) are both OPTIONAL — mitool accepts patterns without them (e.g.
@@ -48,13 +55,15 @@ export type PatternParts = {
 //   6  = umiMax (or empty when min == max)
 //   7  = leftAnchor (may be empty)
 //   8  = insertName (R1, R2, ...) — absent when the half has no R capture
-//   9  = `*` when the capture is variable-length
-//   10 = insertLength min (fixed or ranged)
-//   11 = insertLength max (only when ranged)
-//   12 = rightAnchor (may be empty)
-//   13 = right trim (or empty)
+//   9  = insertPrefix (may be empty)
+//   10 = `*` when the capture is variable-length
+//   11 = insertLength min (fixed or ranged)
+//   12 = insertLength max (only when ranged)
+//   13 = insertSuffix (may be empty)
+//   14 = rightAnchor (may be empty)
+//   15 = right trim (or empty)
 const HALF_RE =
-  /^\^?(\*)?(?:N\{(\d+)(?::(\d+))?\})?(?:\(([Uu][Mm][Ii]\d*):N\{(\d+)(?::(\d+))?\}\))?([A-Za-z]*)(?:\(([Rr]\d+):(?:(\*)|N\{(\d+)(?::(\d+))?\})\)([A-Za-z]*))?(?:>\{(\d+)\})?\*?$/;
+  /^\^?(\*)?(?:N\{(\d+)(?::(\d+))?\})?(?:\(([Uu][Mm][Ii]\d*):N\{(\d+)(?::(\d+))?\}\))?([A-Za-z]*)(?:\(([Rr]\d+):([A-Za-z]*)(?:(\*)|N\{(\d+)(?::(\d+))?\})([A-Za-z]*)\)([A-Za-z]*))?(?:>\{(\d+)\})?\*?$/;
 
 function parseHalf(s: string): PatternHalf | null {
   const m = HALF_RE.exec(s.trim());
@@ -84,16 +93,18 @@ function parseHalf(s: string): PatternHalf | null {
   let insertLength: InsertLength;
   if (insertName === undefined) {
     insertLength = undefined;
-  } else if (m[9] === "*") {
+  } else if (m[10] === "*") {
     insertLength = undefined; // variable
   } else {
-    const min = parseInt(m[10], 10);
-    const max = m[11] !== undefined && m[11] !== "" ? parseInt(m[11], 10) : min;
+    const min = parseInt(m[11], 10);
+    const max = m[12] !== undefined && m[12] !== "" ? parseInt(m[12], 10) : min;
     insertLength = min === max ? min : { min, max };
   }
 
-  const rightAnchor = insertName !== undefined ? (m[12] ?? "") : "";
-  const rightTrim = m[13] !== undefined && m[13] !== "" ? parseInt(m[13], 10) : undefined;
+  const insertPrefix = insertName !== undefined ? (m[9] ?? "") : "";
+  const insertSuffix = insertName !== undefined ? (m[13] ?? "") : "";
+  const rightAnchor = insertName !== undefined ? (m[14] ?? "") : "";
+  const rightTrim = m[15] !== undefined && m[15] !== "" ? parseInt(m[15], 10) : undefined;
 
   return {
     hasLeadingWildcard,
@@ -102,6 +113,8 @@ function parseHalf(s: string): PatternHalf | null {
     umiName,
     leftAnchor,
     insertName,
+    insertPrefix,
+    insertSuffix,
     rightAnchor,
     rightTrim,
     insertLength,

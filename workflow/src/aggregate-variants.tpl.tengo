@@ -67,7 +67,11 @@ self.body(func(inputs) {
 		hasNtKnown: !is_undefined(inputs.hasNtKnown) && inputs.hasNtKnown,
 		// Per-region sequence columns (nSeq<name>/aaSeq<name>); names come from main.
 		ntRegionCols: is_undefined(inputs.ntRegionCols) ? [] : inputs.ntRegionCols,
-		aaRegionCols: is_undefined(inputs.aaRegionCols) ? [] : inputs.aaRegionCols
+		aaRegionCols: is_undefined(inputs.aaRegionCols) ? [] : inputs.aaRegionCols,
+		// Set only under an assembling feature; they pick the main sequence column.
+		assembled: !is_undefined(inputs.assembled) && inputs.assembled,
+		gapped: !is_undefined(inputs.gapped) && inputs.gapped,
+		imputeFull: !is_undefined(inputs.imputeFull) && inputs.imputeFull
 	}
 
 	// The per-sample maps the bucket jobs read; the plan is sized from them. The nt abundance and

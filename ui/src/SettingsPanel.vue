@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import {
+  ASSEMBLING_FEATURES,
+  assemblingFeatureApplies,
+  assemblingFeatureLabel,
+  assemblingFeatureIssue,
   DEFAULT_TAG_PATTERN_PAIRED,
   DEFAULT_TAG_PATTERN_SINGLE,
   isDefaultTagPattern,
@@ -61,6 +65,19 @@ const chainOptions = [
 // chain select below applies to it. A manual vdj scheme sets the chain per parent, in the region
 // editor instead.
 const isWholeDatasetVdjAutoDetect = computed(() => app.model.data.vdjAutoDetect === true);
+
+// The assembling feature needs one V-domain per parent: germline auto-detect, or manual VDJ
+// schemes. The model applies the same rule and ignores a stale value elsewhere.
+const assemblingFeatureOptions = ASSEMBLING_FEATURES.map((value) => ({
+  value,
+  label: assemblingFeatureLabel(value),
+}));
+const showAssemblingFeature = computed(() =>
+  assemblingFeatureApplies(app.model.data.vdjAutoDetect, app.model.data.parentRegions),
+);
+const isCustomAssemblingFeature = computed(() => app.model.data.assemblingFeature === "Custom");
+// Shown on the custom text field for a custom feature, else on the dropdown.
+const assemblingFeatureMessage = computed(() => assemblingFeatureIssue(app.model.data));
 
 // The threshold is read only in AA_MISMATCH mode, so the field is disabled under
 // TRIPLET rather than accepting a number mitool would ignore. The model drops it
@@ -413,6 +430,50 @@ ACGTACGT..."
        germline auto-detect above is on — there is nothing to enter by hand then. -->
   <PlAccordionSection v-if="!app.model.data.vdjAutoDetect" label="Region annotation">
     <RegionSchemeEditor />
+  </PlAccordionSection>
+
+  <PlAccordionSection v-if="showAssemblingFeature" label="Assembling feature">
+    <PlDropdown
+      v-model="app.model.data.assemblingFeature"
+      :options="assemblingFeatureOptions"
+      label="Assembling feature"
+      :error="isCustomAssemblingFeature ? undefined : assemblingFeatureMessage"
+    >
+      <template #tooltip>
+        The regions variants are built from. Reads must cover them. The regions outside are set to
+        the parent sequence, and reads do not need to cover them. Use a range when your reads do not
+        reach the ends of the parent, for example when a primer sits inside FR1. "Full sequence"
+        uses the whole parent.
+      </template>
+    </PlDropdown>
+    <PlTextField
+      v-if="isCustomAssemblingFeature"
+      v-model="app.model.data.customAssemblingFeature"
+      label="Custom assembling feature"
+      placeholder="e.g. CDR1Begin:FR3Begin(+16),FR3Begin(+29):CDR3End"
+      clearable
+      :error="assemblingFeatureMessage"
+    >
+      <template #tooltip>
+        The parts of the parent that reads cover, in MiXCR syntax: pieces such as
+        FR1Begin:FR3Begin(+40), joined by commas. Offsets are in nucleotides. Use two pieces when
+        the two mates of a read pair do not overlap: the unread window between them is filled from
+        the parent and written in lowercase. Imputation is always on for a custom feature.
+      </template>
+    </PlTextField>
+    <PlCheckbox
+      v-if="app.model.data.assemblingFeature !== 'Full' && !isCustomAssemblingFeature"
+      v-model="app.model.data.imputeGermline"
+    >
+      Impute non-covered parts from germline
+      <PlTooltip class="info" position="top">
+        <template #tooltip>
+          Also show the regions outside the assembling feature, and the whole sequence, as "Imputed"
+          columns. Their letters come from the parent sequence and are written in lowercase, as in
+          MiXCR. Without this, only the assembling feature and its regions are shown.
+        </template>
+      </PlTooltip>
+    </PlCheckbox>
   </PlAccordionSection>
 
   <PlAccordionSection label="Known Variants">

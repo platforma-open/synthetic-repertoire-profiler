@@ -1050,9 +1050,21 @@ canonicalFeature := func(regionName) {
 //     carry the same feature and are told apart by `pl7.app/vdj/chain` (Heavy / Light) plus the
 //     recombination annotation, the role the reference's scClonotypeChain plays. The column name
 //     stays `pl7.app/sequence`; the label shows "Heavy CDR3", "Light VDJRegion".
-regionSeqColumns := func(alphabet, regionNames, regionChains) {
+// An optional fourth argument lists the regions outside the assembling feature. Their columns
+// keep the same spec and get `pl7.app/vdj/imputed: "true"` and an "Imputed" label, as in
+// mixcr-clonotyping: the letters are the parent's, in lowercase.
+regionSeqColumns := func(alphabet, regionNames, regionChains, ...rest) {
 	prefix := (alphabet == "aminoacid") ? "aaSeq" : "nSeq"
 	suffix := (alphabet == "aminoacid") ? " aa" : " nt"
+	imputedSet := {}
+	if len(rest) > 0 && !is_undefined(rest[0]) {
+		for n in rest[0] {
+			imputedSet[n] = true
+		}
+	}
+	imputedLabel := func(rn, label) {
+		return is_undefined(imputedSet[rn]) ? label : "Imputed " + label
+	}
 	cols := []
 	// An auto-detect V-domain container (VH / VL) carries feature `VDJRegion`; it is recognised
 	// by its canonical children (`<name>_FR1`…) sitting in the same list. A custom chain-tagged
@@ -1073,11 +1085,14 @@ regionSeqColumns := func(alphabet, regionNames, regionChains) {
 		rn := regionNames[i]
 		cid := is_undefined(regionChains) ? undefined : regionChains[rn]
 		anno := { "pl7.app/table/fontFamily": "monospace" }
+		if !is_undefined(imputedSet[rn]) {
+			anno["pl7.app/vdj/imputed"] = "true"
+		}
 		if is_undefined(cid) {
 			// General amplicon region: distinct feature values keep the specs distinct, so a
 			// sequence-consuming downstream block that discovers these feature-agnostically
 			// (clonotype-clustering) still resolves the picked column uniquely.
-			anno["pl7.app/label"] = rn + suffix
+			anno["pl7.app/label"] = imputedLabel(rn, rn + suffix)
 			cols = append(cols, {
 				column: prefix + rn,
 				id: "region-" + rn,
@@ -1101,7 +1116,7 @@ regionSeqColumns := func(alphabet, regionNames, regionChains) {
 			// prefix (`nSeqVH_CDR3`) so the two chains' columns stay distinct in the export.
 			cf := canonicalFeature(rn)
 			feature := !is_undefined(cf) ? cf : (isWholeDomain(rn) ? "VDJRegion" : rn)
-			anno["pl7.app/label"] = bi.chain + " " + feature + suffix
+			anno["pl7.app/label"] = imputedLabel(rn, bi.chain + " " + feature + suffix)
 			anno["pl7.app/vdj/chain/recombination"] = recomb
 			cols = append(cols, {
 				column: prefix + rn,
@@ -1165,7 +1180,14 @@ regionAnnotationColumns := func(withSubRegions) {
 // a region name to its chain id, tagging that region's column with vdj/chain (scFv).
 // `chainIds` is the run's distinct chain-id set; a two-chain IG construct is an scFv,
 // which names the whole-variant sequence when no single complete feature does.
-aggregatedColumns := func(alphabet, isAa, regionNames, completeFeatureName, hasUmi, regionChains, chainIds) {
+// An optional eighth argument describes an assembling feature: { label, imputedNames,
+// imputeFull }. The main `sequence` column then holds the assembled span and is labelled by
+// it; with imputeFull, `sequenceImputed` adds the whole variant with the parent's letters
+// in lowercase, as mixcr-clonotyping's imputed VDJRegion. With `gapped` (the read part has a
+// gap) the main `sequence` column is that imputed whole instead, as in Amplicon Alignment, and
+// there is no separate imputed column.
+aggregatedColumns := func(alphabet, isAa, regionNames, completeFeatureName, hasUmi, regionChains, chainIds, ...rest) {
+	imp := len(rest) > 0 ? rest[0] : undefined
 	seqSuffix := (alphabet == "aminoacid") ? " aa" : " nt"
 	// The whole-variant sequence label: a per-parent complete feature (VDJRegion for a single
 	// V-domain) wins; else a two-chain IG construct is an scFv; else the generic "Sequence".
@@ -1181,7 +1203,25 @@ aggregatedColumns := func(alphabet, isAa, regionNames, completeFeatureName, hasU
 			seqBase = "scFv sequence"
 		}
 	}
+	wholeFeature := (is_undefined(completeFeatureName) || completeFeatureName == "") ? "VDJRegion" : completeFeatureName
+	gapped := !is_undefined(imp) && imp.gapped == true
+	if gapped {
+		seqBase = "Imputed " + wholeFeature
+	} else if !is_undefined(imp) {
+		seqBase = imp.label
+	}
 	seqLabel := seqBase + seqSuffix
+	mainAnno := {
+		"pl7.app/isMainSequence": "true",
+		"pl7.app/isAssemblingFeature": "true",
+		"pl7.app/table/fontFamily": "monospace",
+		"pl7.app/label": seqLabel
+	}
+	if gapped {
+		mainAnno["pl7.app/vdj/imputed"] = "true"
+	} else if !is_undefined(imp) && !is_undefined(imp.description) {
+		mainAnno["pl7.app/description"] = imp.description
+	}
 	cols := [{
 		column: "variantLabel",
 		id: "variant-label",
@@ -1209,12 +1249,7 @@ aggregatedColumns := func(alphabet, isAa, regionNames, completeFeatureName, hasU
 				"pl7.app/feature": "amplicon-sequence",
 				"pl7.app/alphabet": alphabet
 			},
-			annotations: tableAnno(80000, "default", {
-				"pl7.app/isMainSequence": "true",
-				"pl7.app/isAssemblingFeature": "true",
-				"pl7.app/table/fontFamily": "monospace",
-				"pl7.app/label": seqLabel
-			})
+			annotations: tableAnno(80000, "default", mainAnno)
 		}
 	}, {
 		column: "mutations",
@@ -1353,7 +1388,26 @@ aggregatedColumns := func(alphabet, isAa, regionNames, completeFeatureName, hasU
 			}
 		})
 	}
-	for c in regionSeqColumns(alphabet, regionNames, regionChains) {
+	if !is_undefined(imp) && imp.imputeFull && !gapped {
+		cols = append(cols, {
+			column: "sequenceImputed",
+			id: "sequence-imputed",
+			spec: {
+				name: "pl7.app/sequence",
+				valueType: "String",
+				domain: {
+					"pl7.app/feature": wholeFeature,
+					"pl7.app/alphabet": alphabet
+				},
+				annotations: tableAnno(79500, "optional", {
+					"pl7.app/vdj/imputed": "true",
+					"pl7.app/table/fontFamily": "monospace",
+					"pl7.app/label": "Imputed " + wholeFeature + seqSuffix
+				})
+			}
+		})
+	}
+	for c in regionSeqColumns(alphabet, regionNames, regionChains, is_undefined(imp) ? undefined : imp.imputedNames) {
 		cols = append(cols, c)
 	}
 	return cols
@@ -1364,7 +1418,12 @@ aggregatedColumns := func(alphabet, isAa, regionNames, completeFeatureName, hasU
 // frame-shift, and the assignment buckets (populated only when a known set is
 // supplied — otherwise 0). The synonymous-replicate histogram is a distribution,
 // not a per-sample scalar, so it is left for a future chart.
-qcColumns := func(sampleIdAxisSpec, hasUmi) {
+// An optional third argument, true under an assembling feature, adds the reads that did not
+// cover the whole parent and were completed from it. Any feature can leave the part of the parent
+// past the last region to the parent, so this does not depend on which regions it imputes.
+qcColumns := func(sampleIdAxisSpec, hasUmi, ...rest) {
+	hasFeature := len(rest) > 0 && rest[0] == true
+	gapped := len(rest) > 1 && rest[1] == true
 	longCol := func(col, id, order, vis, label, desc) {
 		return {
 			column: col,
@@ -1463,6 +1522,21 @@ qcColumns := func(sampleIdAxisSpec, hasUmi) {
 			fracCol("unassignedMoleculeFraction", "unassigned-molecule-fraction", 75500, "optional", "Unassigned UMIs (%)", "Fraction of total UMIs on unassigned variants."),
 			longCol("ambiguousMolecules", "ambiguous-molecules", 73500, "optional", "Ambiguous UMIs", "UMIs on ambiguous variants."),
 			fracCol("ambiguousMoleculeFraction", "ambiguous-molecule-fraction", 72500, "optional", "Ambiguous UMIs (%)", "Fraction of total UMIs on ambiguous variants.")
+		)
+	}
+	if hasFeature {
+		cols = append(cols,
+			longCol("imputedReads", "imputed-reads", 83800, "optional", "Partial Reads (imputed)", "Aligned reads that did not cover the whole parent; the regions outside the assembling feature were filled from the parent."),
+			fracCol("imputedReadFraction", "imputed-read-fraction", 83700, "default", "Partial Reads (%)", "Fraction of processed reads completed from the parent outside the assembling feature.")
+		)
+	}
+	// mitool joins mates across any run of imputed positions, a whole imputed region too, so the
+	// counter can be non-zero in every run with a feature. Shown by default when the feature itself
+	// leaves a gap.
+	if hasFeature {
+		cols = append(cols,
+			longCol("gapFilledReads", "gap-filled-reads", 83600, "optional", "Gap-Filled Reads", "Read pairs whose mates did not meet, joined across positions filled from the parent."),
+			fracCol("gapFilledReadFraction", "gap-filled-read-fraction", 83500, gapped ? "default" : "optional", "Gap-Filled Reads (%)", "Fraction of processed reads whose mates were joined across positions filled from the parent.")
 		)
 	}
 	return {

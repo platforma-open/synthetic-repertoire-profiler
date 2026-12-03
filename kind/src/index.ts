@@ -36,6 +36,28 @@ export type ChainId = "IGHeavy" | "IGLight" | "TCRBeta" | "TCRAlpha" | "TCRDelta
  *  for a quick look at the settings. `full` runs every read. */
 export type RunMode = "dry" | "full";
 
+/** The part of a VDJ parent the variants are assembled from, as Amplicon Alignment's
+ *  "Assembling feature": `Full` is the whole parent; `FIRST:LAST` is a range of FR/CDR
+ *  regions, and the regions outside it are masked to the parent and need not be covered
+ *  by reads. Ranges always include CDR3, as in Amplicon Alignment. `Custom` takes the
+ *  feature from `customAssemblingFeature`. */
+export const ASSEMBLING_FEATURES = [
+  "Full",
+  "CDR1:FR4",
+  "FR2:FR4",
+  "CDR2:FR4",
+  "FR3:FR4",
+  "CDR3:FR4",
+  "FR1:CDR3",
+  "CDR1:CDR3",
+  "FR2:CDR3",
+  "CDR2:CDR3",
+  "FR3:CDR3",
+  "CDR3:CDR3",
+  "Custom",
+] as const;
+export type AssemblingFeature = (typeof ASSEMBLING_FEATURES)[number];
+
 /** A region in a parent's partition: a name + nucleotide length. Boundary
  *  offsets are derived cumulatively from the lengths (region-first entry).
  *
@@ -129,6 +151,12 @@ export type BlockParams = {
   parentRegions?: ParentRegionConfig[];
   vdjAutoDetect?: boolean;
   chain?: ChainId;
+  assemblingFeature?: AssemblingFeature;
+  /** The feature in MiXCR syntax, for `assemblingFeature: "Custom"`: pieces such as
+   *  `CDR1Begin:FR3Begin(+16)`, joined by commas. Positions between pieces are filled from the parent. */
+  customAssemblingFeature?: string;
+  /** Write the regions outside the assembling feature as "Imputed" columns, filled from the parent. */
+  imputeGermline?: boolean;
 
   exportNt?: boolean;
   exportOnlyKnown?: boolean;
@@ -204,6 +232,9 @@ function parseInitializationParams(value: unknown): BlockParams {
     parentRegions,
     vdjAutoDetect,
     chain,
+    assemblingFeature,
+    customAssemblingFeature,
+    imputeGermline,
     exportNt,
     exportOnlyKnown,
     exportStateMatrix,
@@ -239,6 +270,9 @@ function parseInitializationParams(value: unknown): BlockParams {
     parentRegions: optionalParentRegions(parentRegions),
     vdjAutoDetect: optionalBoolean(vdjAutoDetect, "vdjAutoDetect"),
     chain: optionalEnum(chain, CHAIN_IDS, "chain"),
+    assemblingFeature: optionalEnum(assemblingFeature, ASSEMBLING_FEATURES, "assemblingFeature"),
+    customAssemblingFeature: optionalString(customAssemblingFeature, "customAssemblingFeature"),
+    imputeGermline: optionalBoolean(imputeGermline, "imputeGermline"),
 
     exportNt: optionalBoolean(exportNt, "exportNt"),
     exportOnlyKnown: optionalBoolean(exportOnlyKnown, "exportOnlyKnown"),
