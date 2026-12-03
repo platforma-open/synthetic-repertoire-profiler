@@ -44,6 +44,9 @@ jobs:
       # the input to exist on the pinned `@v4` reusable workflow.
       require-package-path-bump: true
 
+      # Publish @platforma-open to npm.platforma.bio (opt out: .structure "ownNpmRegistry": false).
+      npm-own-registry-scopes: '@platforma-open'
+
       npmrc-config: |
         {
           "registries": {
@@ -53,9 +56,6 @@ jobs:
             }
           }
         }
-
-      env: |
-        { "PL_DOCKER_RELAYER": "chunkah" }
     secrets:
       env: |
         { "PL_LICENSE": ${{ toJSON(secrets.MI_LICENSE) }},

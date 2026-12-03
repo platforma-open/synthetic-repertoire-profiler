@@ -14,13 +14,13 @@ catalog:
   ag-grid-enterprise: ~34.1.2
   ag-grid-vue3: ~34.1.2
   "@platforma-open/milaboratories.software-mitool": 2.3.1-187-main
-  "@platforma-sdk/model": 1.90.2
-  "@platforma-sdk/ui-vue": 1.90.8
-  "@platforma-sdk/workflow-tengo": 6.24.0
-  "@platforma-sdk/test": 1.90.12
+  "@platforma-sdk/model": 1.95.0
+  "@platforma-sdk/ui-vue": 1.95.0
+  "@platforma-sdk/workflow-tengo": 7.1.0
+  "@platforma-sdk/test": 1.95.0
   "@platforma-sdk/block-kind": 1.1.1
-  "@platforma-sdk/block-tools": 2.20.4
-  "@platforma-sdk/tengo-builder": 4.1.28
+  "@platforma-sdk/block-tools": 2.22.4
+  "@platforma-sdk/tengo-builder": 4.1.32
   "@platforma-sdk/package-builder": 3.18.1
   "@milaboratories/ts-builder": 1.8.0
   "@milaboratories/ts-configs": 1.4.1
@@ -35,6 +35,7 @@ minimumReleaseAgeExclude:
   - "@milaboratories/*"
   - "@platforma-sdk/*"
   - "@platforma-open/*"
+  - "@milaboratories-poc/*"
 allowBuilds:
   "@milaboratories/tengo-tester": false
   esbuild: false
