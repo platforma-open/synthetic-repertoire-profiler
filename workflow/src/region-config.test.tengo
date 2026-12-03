@@ -1,5 +1,6 @@
 test := import("@platforma-sdk/workflow-tengo:test")
 rc := import(":region-config")
+text := import("text")
 
 SCFV := `{"version":1,"parents":{"P1":{"scheme":"custom","regions":[` +
 	`{"name":"VH","begin":0,"end":360,"autoDetect":true},` +
@@ -143,6 +144,49 @@ TestFeatureRegionsByName := func() {
 	// Two starts in one region, given out of order: sorted by offset, the gap is inside FR3 only.
 	check("FR3Begin(+20):FR4End,FR3Begin(+1):FR3Begin(+10)", ["FR1", "CDR1", "FR2", "CDR2"], ["FR3"], true)
 	check("FR3Begin(+1):FR3Begin(+10),FR3Begin(+20):FR4End", ["FR1", "CDR1", "FR2", "CDR2"], ["FR3"], true)
+}
+
+// The order the pieces are typed in must not change the result. Every order of each feature's
+// pieces is checked against the order given here.
+TestFeatureRegionsIgnoresPieceOrder := func() {
+	permutations := func(xs) {
+		if len(xs) <= 1 {
+			return [xs]
+		}
+		res := []
+		for i, x in xs {
+			// Not `xs[:i] + xs[i + 1:]`: that can write into xs, like Go's append.
+			rest := []
+			for j, y in xs {
+				if j != i {
+					rest = append(rest, y)
+				}
+			}
+			sub := permutations(rest)
+			for p in sub {
+				res = append(res, [x] + p)
+			}
+		}
+		return res
+	}
+	features := [
+		["CDR1Begin:FR3Begin(+16)", "FR3Begin(+29):CDR3End"],
+		["FR1Begin:CDR1End", "FR3Begin:FR4End"],
+		["CDR1Begin:FR3Begin(+16)", "FR3Begin(+16):FR4End"],
+		["CDR1Begin:CDR2End", "FR3Begin:FR4End"],
+		["FR3Begin(+1):FR3Begin(+10)", "FR3Begin(+20):FR4End"],
+		["FR1Begin(+3):FR1Begin(+9)", "FR1Begin(+12):CDR1End", "FR3Begin(+1):FR3End(-1)"],
+		["FR2Begin(+1):FR2Begin(+4)", "FR2Begin(+7):FR2Begin(+10)", "FR2Begin(+13):CDR3End"]
+	]
+	for pieces in features {
+		want := rc.featureRegions(text.join(pieces, ","))
+		for p in permutations(pieces) {
+			got := rc.featureRegions(text.join(p, ","))
+			test.isEqual(want.imputed, got.imputed)
+			test.isEqual(want.split, got.split)
+			test.isEqual(want.gapped, got.gapped)
+		}
+	}
 }
 
 TestAssemblingFeatureLabel := func() {
