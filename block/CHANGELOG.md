@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.block
 
+## 1.10.1
+
+### Patch Changes
+
+- 42a6885: Update workflow SDK
+
 ## 1.10.0
 
 ### Minor Changes
