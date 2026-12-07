@@ -38,9 +38,21 @@ import {
   requestedAssemblingFeature,
 } from "./assemblingFeature";
 import { parseParentFasta } from "./parentFasta";
-import { parsePattern, patternUmiSpec } from "./pattern";
+import { applyParams, dataFromParams, templateParams, UMI_DEFAULTS } from "./params";
+import {
+  DEFAULT_TAG_PATTERN_PAIRED,
+  DEFAULT_TAG_PATTERN_SINGLE,
+  parsePattern,
+  patternUmiSpec,
+} from "./pattern";
 
-export { parsePattern, patternHasUmi, patternUmiSpec } from "./pattern";
+export {
+  DEFAULT_TAG_PATTERN_PAIRED,
+  DEFAULT_TAG_PATTERN_SINGLE,
+  parsePattern,
+  patternHasUmi,
+  patternUmiSpec,
+} from "./pattern";
 export type { LengthRange, PatternHalf, PatternParts, UmiSpec } from "./pattern";
 export { parseParentFasta } from "./parentFasta";
 export { alignmentBarParts } from "./alignmentBar";
@@ -836,7 +848,7 @@ function withSticky(
   };
 }
 
-const dataModel = new DataModelBuilder({ kind })
+export const dataModel = new DataModelBuilder({ kind })
   .from<BlockDataV1>("v1")
   .migrate<BlockDataV2>("v2", ({ ntStateMatrix, ...rest }) => ({
     ...rest,
@@ -960,51 +972,12 @@ const dataModel = new DataModelBuilder({ kind })
     assemblingFeature: "Full" as const,
     imputeGermline: false,
   }))
-  // The first group of fields is the kind's init-params contract, field for
-  // field, and
-  // `.templateParams(...)` below projects those same fields back out. `params` is
-  // optional — a block may be created without a template — so every field keeps
-  // its own default.
-  .init(({ params }) => ({
-    input: params?.input,
-    // Paired-end default; the UI refits it to the dataset's read structure when a
-    // dataset is picked (see onSelectInput in SettingsPanel).
-    tagPattern: params?.tagPattern ?? DEFAULT_TAG_PATTERN_PAIRED,
-    unstranded: params?.unstranded,
-    parentInputMode: params?.parentInputMode ?? "fastaSequence",
-    parentSequence: params?.parentSequence,
-    parentRegions: params?.parentRegions,
-    vdjAutoDetect: params?.vdjAutoDetect ?? false,
-    chain: params?.chain,
-    assemblingFeature: params?.assemblingFeature ?? "Full",
-    customAssemblingFeature: params?.customAssemblingFeature,
-    imputeGermline: params?.imputeGermline ?? false,
-    exportNt: params?.exportNt ?? false,
-    exportOnlyKnown: params?.exportOnlyKnown,
-    exportStateMatrix: params?.exportStateMatrix ?? true,
-    exportNtStateMatrix: params?.exportNtStateMatrix ?? false,
-    maxMutations: params?.maxMutations,
-    maxMutationFraction: params?.maxMutationFraction,
-    substitutionsOnly: params?.substitutionsOnly,
-    maxAaMutations: params?.maxAaMutations,
-    maxAaMutationFraction: params?.maxAaMutationFraction,
-    frameShiftMode: params?.frameShiftMode,
-    frameShiftAaThreshold: params?.frameShiftAaThreshold,
-    filterNonProductive: params?.filterNonProductive ?? true,
-    minBaseQuality: params?.minBaseQuality,
-    minVariantQuality: params?.minVariantQuality,
-    minVariantReads: params?.minVariantReads,
-    minReadsPerConsensus: params?.minReadsPerConsensus ?? UMI_DEFAULTS.minReadsPerConsensus,
-    minUmiQuality: params?.minUmiQuality ?? UMI_DEFAULTS.minUmiQuality,
-    // A template may ask for a preview. One that names no read limit leaves the
-    // block on the panel's "Read limit is required" until a number is entered.
-    runMode: params?.runMode ?? "full",
-    limitInput: params?.limitInput,
-    perProcessMemGB: params?.perProcessMemGB,
-    aggregationMemGB: params?.aggregationMemGB,
-    perProcessCPUs: params?.perProcessCPUs,
+  // The block's defaults. Data from params is `applyParams(defaults, params)`, so the
+  // fields the kind's params describe take their defaults from the same function.
+  .init(() => ({
+    ...dataFromParams({}),
 
-    // Not init params: uploaded files, what the UI discovers by reading them, and
+    // Not params: uploaded files, what the UI discovers by reading them, and
     // view state. See the kind for why each group stays out of the contract.
     subtitleLabel: "",
     knownNtMetadataColumns: [],
@@ -1026,8 +999,6 @@ const DEFAULT_BLOCK_LABEL = "Amplicon Profiling";
 /** milib's `SequenceQuality.MAX_QUALITY_VALUE` — the ceiling for both quality
  *  gates. A threshold above it can never be met, so nothing would pass. */
 export const MAX_PHRED_QUALITY = 58;
-
-const UMI_DEFAULTS = { minReadsPerConsensus: 2, minUmiQuality: 20 } as const;
 
 /** Below this a barcode cannot be told apart from a 1-error neighbour of another. */
 const MIN_UMI_LENGTH = 8;
@@ -1151,10 +1122,6 @@ export function validateUmiSettings(s: UmiSettings): void {
 
 /** Shown as the block subtitle before a dataset is picked. */
 const NO_DATASET_LABEL = "Select dataset";
-
-/** Default tag patterns; `\` separates the two read halves. */
-export const DEFAULT_TAG_PATTERN_PAIRED = "^(R1:*)\\^(R2:*)";
-export const DEFAULT_TAG_PATTERN_SINGLE = "^(R1:*)";
 
 /** True while the pattern is untouched (empty or one of the defaults) — the guard
  *  that keeps the auto-fit from overwriting a pattern the user edited. */
@@ -1802,46 +1769,8 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     knownAaFileHandle: data.knownAaFileHandle,
   }))
 
-  // The inverse of `init` above: the same fields, so a project exported as a
-  // template and re-applied comes back with the dataset and the run recipe it
-  // went out with.
-  .templateParams((data) => ({
-    input: data.input,
-    tagPattern: data.tagPattern,
-    unstranded: data.unstranded,
-    parentInputMode: data.parentInputMode,
-    parentSequence: data.parentSequence,
-    parentRegions: data.parentRegions,
-    vdjAutoDetect: data.vdjAutoDetect,
-    chain: data.chain,
-    assemblingFeature: data.assemblingFeature,
-    customAssemblingFeature: data.customAssemblingFeature,
-    imputeGermline: data.imputeGermline,
-    exportNt: data.exportNt,
-    exportOnlyKnown: data.exportOnlyKnown,
-    exportStateMatrix: data.exportStateMatrix,
-    exportNtStateMatrix: data.exportNtStateMatrix,
-    maxMutations: data.maxMutations,
-    maxMutationFraction: data.maxMutationFraction,
-    substitutionsOnly: data.substitutionsOnly,
-    maxAaMutations: data.maxAaMutations,
-    maxAaMutationFraction: data.maxAaMutationFraction,
-    frameShiftMode: data.frameShiftMode,
-    frameShiftAaThreshold: data.frameShiftAaThreshold,
-    filterNonProductive: data.filterNonProductive,
-    minBaseQuality: data.minBaseQuality,
-    minVariantQuality: data.minVariantQuality,
-    minVariantReads: data.minVariantReads,
-    minReadsPerConsensus: data.minReadsPerConsensus,
-    minUmiQuality: data.minUmiQuality,
-    // As stored, not as `args` resolves them: a full run still carries the read
-    // limit last typed, which `args` leaves out.
-    runMode: data.runMode,
-    limitInput: data.limitInput,
-    perProcessMemGB: data.perProcessMemGB,
-    aggregationMemGB: data.aggregationMemGB,
-    perProcessCPUs: data.perProcessCPUs,
-  }))
+  .templateParams(templateParams)
+  .applyParams(applyParams)
 
   .sections((ctx) => {
     const items: {
