@@ -19,10 +19,10 @@ catalog:
   "@platforma-sdk/workflow-tengo": 7.2.1
   "@platforma-sdk/test": 1.97.3
   "@platforma-sdk/block-kind": 1.1.1
-  "@platforma-sdk/block-tools": 2.22.4
-  "@platforma-sdk/tengo-builder": 4.1.32
+  "@platforma-sdk/block-tools": 2.24.1
+  "@platforma-sdk/tengo-builder": 4.1.35
   "@platforma-sdk/package-builder": 3.18.1
-  "@milaboratories/ts-builder": 1.8.0
+  "@milaboratories/ts-builder": 1.9.0
   "@milaboratories/ts-configs": 1.4.1
   typescript: ~5.6.3
   turbo: ~2.11.10
