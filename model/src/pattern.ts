@@ -1,3 +1,7 @@
+/** Default tag patterns; `\\` separates the two read halves. */
+export const DEFAULT_TAG_PATTERN_PAIRED = "^(R1:*)\\^(R2:*)";
+export const DEFAULT_TAG_PATTERN_SINGLE = "^(R1:*)";
+
 export type LengthRange = { min: number; max: number };
 
 /** Length spec for the insert (R capture) in a mitool pattern:

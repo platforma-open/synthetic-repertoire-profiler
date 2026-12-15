@@ -29,6 +29,8 @@ type AppModel = ReturnType<typeof useApp>["model"];
 
 // `.subtitle` is args-only, so the selected dataset's name is kept in data. It
 // never reaches args, so following the pool here cannot stale the block.
+// The stored label is watched too: applyParams clears it when params pick another
+// dataset, and that dataset may carry the same name, leaving the resolved label as it was.
 function syncSubtitleLabel(model: AppModel) {
   // "" when no dataset is picked; undefined while the picked dataset is not among
   // the options yet.
@@ -41,10 +43,9 @@ function syncSubtitleLabel(model: AppModel) {
   });
 
   watch(
-    subtitleLabel,
-    (label) => {
-      if (label !== undefined && label !== model.data.subtitleLabel)
-        model.data.subtitleLabel = label;
+    [subtitleLabel, () => model.data.subtitleLabel],
+    ([label, stored]) => {
+      if (label !== undefined && label !== stored) model.data.subtitleLabel = label;
     },
     { immediate: true },
   );
