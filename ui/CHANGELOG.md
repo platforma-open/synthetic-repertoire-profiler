@@ -1,5 +1,14 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.ui
 
+## 1.11.0
+
+### Patch Changes
+
+- 0190bcd: Update the block SDK to 1.97.
+- Updated dependencies [1b365bc]
+- Updated dependencies [0190bcd]
+  - @platforma-open/milaboratories.synthetic-repertoire-profiler.model@1.11.0
+
 ## 1.10.1
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.model
 
+## 1.11.0
+
+### Minor Changes
+
+- 1b365bc: Declare `applyParams`, so the block's params can be written onto an existing block: the run settings are replaced, while uploaded files, known-set mappings and table and graph states are kept.
+
+### Patch Changes
+
+- 0190bcd: Update the block SDK to 1.97.
+
 ## 1.10.1
 
 ## 1.10.0
