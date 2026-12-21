@@ -66,6 +66,18 @@ const levelOptions = computed(() =>
 );
 const showLevelSwitch = computed(() => availableLevels.value.length > 1);
 
+// Scope the metadata picker to the shown level. The frame carries both alphabets'
+// columns; a column of the other level shares only the parentId axis with the shown
+// map, so offering it would annotate the map with values from the wrong alphabet.
+// Columns with no alphabet (the sample label) stay available for every level.
+const metaColumnPredicate = computed(() => {
+  const shown = level.value;
+  return (spec: PColumnSpec) => {
+    const a = alphabetOf(spec);
+    return a === undefined || a === shown;
+  };
+});
+
 // GraphMaker reads its state eagerly, so guarantee a non-undefined object. Each
 // level keeps its own saved state: x and y are read-only and alphabet-specific,
 // so one shared state could not carry both maps' axes.
@@ -212,6 +224,7 @@ const notRun = { noPframe: { title: "Run the block on the Main tab to see the pl
     :p-frame="app.model.outputs.stateHeatmapPf"
     :default-options="pooledDefaults"
     :default-palette="{ categorical: 'triadic' }"
+    :meta-column-predicate="metaColumnPredicate"
     :readonly-inputs="['x', 'y']"
     :status-text="notRun"
   >
@@ -231,6 +244,7 @@ const notRun = { noPframe: { title: "Run the block on the Main tab to see the pl
     :p-frame="app.model.outputs.stateHeatmapPf"
     :default-options="perSampleDefaults"
     :default-palette="{ categorical: 'triadic' }"
+    :meta-column-predicate="metaColumnPredicate"
     :readonly-inputs="['x', 'y']"
     :status-text="notRun"
   >
