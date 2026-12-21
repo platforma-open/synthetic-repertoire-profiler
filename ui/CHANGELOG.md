@@ -1,5 +1,13 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.ui
 
+## 1.11.1
+
+### Patch Changes
+
+- a123574: Allow user to select between AA and NT state heatmap
+- Updated dependencies [a123574]
+  - @platforma-open/milaboratories.synthetic-repertoire-profiler.model@1.11.1
+
 ## 1.11.0
 
 ### Patch Changes

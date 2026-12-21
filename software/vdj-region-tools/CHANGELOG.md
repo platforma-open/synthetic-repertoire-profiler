@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.vdj-region-tools
 
+## 1.3.1
+
+### Patch Changes
+
+- a123574: Allow user to select between AA and NT state heatmap
+
 ## 1.3.0
 
 ### Minor Changes
