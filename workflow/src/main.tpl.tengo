@@ -688,8 +688,7 @@ wf.body(func(args) {
 		table: "parentsTsv",
 		tableData: perSampleResults.outputData("parentsTsv"),
 		keys: ["parentId"],
-		// frame feeds the nt region-band expansion below; the sequence imports ignore it.
-		valueCols: ["ntSequence", "aaSequence", "frame"]
+		valueCols: ["ntSequence", "aaSequence"]
 	})
 	importParentSequence := func(alphabet, column) {
 		return xsv.importFile(
@@ -988,30 +987,32 @@ wf.body(func(args) {
 		for k, v in hmRegionCols {
 			stateHeatmapPfBuilder.add("aa/region/" + k, aaTrace.inject(v.spec), v.data)
 		}
-		// The nt band, expanded from the aa one by the parent frame, so the nt map carries
-		// the same region boundaries at nt coordinates. Only when the nt map is drawn.
-		if exportNtStateMatrix {
-			ntRegionRun := render.createEphemeral(expandRegionNtTpl, {
-				regionTable: regionAnnotationTsv,
-				parentsTable: parentSeqRun.output("table")
-			})
-			hmNtRegionCols := xsv.importFile(
-				ntRegionRun.output("table"),
-				"tsv",
-				{
-					axes: [
-						columnSpecs.parentIdAxisSpec("Parent"),
-						columnSpecs.positionAxisSpec("nucleotide", "Position nt")
-					],
-					columns: columnSpecs.heatmapRegionColumns("nucleotide", rc.hasSubRegions),
-					storageFormat: "Parquet",
-					partitionKeyLength: 0
-				},
-				{ splitDataAndSpec: true }
-			)
-			for k, v in hmNtRegionCols {
-				stateHeatmapPfBuilder.add("nt/region/" + k, ntTrace.inject(v.spec), v.data)
-			}
+	}
+	// The nt band comes from the region overlay, not the aa band, so it still renders when the aa
+	// band is empty: a scheme whose regions are not codon-aligned has no aa
+	// region-annotation (mitool emits aa positions only), yet every nt feature still belongs on
+	// the nt map. The overlay is a JSON string on the manual-no-feature path, a file otherwise.
+	if exportNtStateMatrix && rc.hasRegions {
+		ntRegionRun := render.createEphemeral(expandRegionNtTpl, {
+			parentRegionsJson: parentRegionsJson,
+			parentRegionsFile: parentRegionsFile
+		})
+		hmNtRegionCols := xsv.importFile(
+			ntRegionRun.output("table"),
+			"tsv",
+			{
+				axes: [
+					columnSpecs.parentIdAxisSpec("Parent"),
+					columnSpecs.positionAxisSpec("nucleotide", "Position nt")
+				],
+				columns: columnSpecs.heatmapRegionColumns("nucleotide", rc.hasSubRegions),
+				storageFormat: "Parquet",
+				partitionKeyLength: 0
+			},
+			{ splitDataAndSpec: true }
+		)
+		for k, v in hmNtRegionCols {
+			stateHeatmapPfBuilder.add("nt/region/" + k, ntTrace.inject(v.spec), v.data)
 		}
 	}
 	stateHeatmapPf := stateHeatmapPfBuilder.build()

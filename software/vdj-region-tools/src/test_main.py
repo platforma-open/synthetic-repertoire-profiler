@@ -341,6 +341,34 @@ def test_assembling_feature_with_scheme_exits():
     raise AssertionError("a range with an scFv scheme was accepted")
 
 
+def test_expand_regions_nt_keeps_out_of_frame_and_nests():
+    with tempfile.TemporaryDirectory() as tmp:
+        overlay = {"version": 1, "parents": {"P1": {"scheme": "custom", "regions": [
+            {"name": "A", "begin": 0, "end": 30,
+             "children": [{"name": "GRAFT", "begin": 9, "end": 21}]},
+            {"name": "B", "begin": 30, "end": 32},  # length 2: not codon-aligned
+        ]}}}
+        write(f"{tmp}/overlay.json", json.dumps(overlay))
+        main.cmd_expand_regions_nt(SimpleNamespace(
+            regions=f"{tmp}/overlay.json", out=f"{tmp}/nt.tsv"))
+        lines = open(f"{tmp}/nt.tsv").read().splitlines()
+    assert lines[0] == "parentId\tposition\tregion\tsubRegion", lines[0]
+    rows = [ln.split("\t") for ln in lines[1:]]
+    by_pos = {int(r[1]): (r[2], r[3]) for r in rows}
+    # 1-based, one row per nt position of every region (30 + 2 = 32).
+    assert len(rows) == 32, rows
+    assert min(by_pos) == 1 and max(by_pos) == 32, (min(by_pos), max(by_pos))
+    # region = widest span, subRegion = narrowest (the graft).
+    assert by_pos[1] == ("A", "A"), by_pos[1]
+    assert by_pos[10] == ("A", "GRAFT"), by_pos[10]   # nt 9: first graft base
+    assert by_pos[21] == ("A", "GRAFT"), by_pos[21]   # nt 20: last graft base
+    assert by_pos[22] == ("A", "A"), by_pos[22]       # nt 21: back to the container
+    # The out-of-frame region B (length 2, mid-codon end) is kept — the whole reason to
+    # read the overlay instead of mitool's codon-aligned-only aa table.
+    assert by_pos[31] == ("B", "B"), by_pos[31]
+    assert by_pos[32] == ("B", "B"), by_pos[32]
+
+
 def main_run():
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for t in tests:

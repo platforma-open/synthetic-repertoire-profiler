@@ -153,10 +153,9 @@ const buildDefaultOptions = (
   ];
 
   // Region bands under the position axis, so region boundaries read off the map.
-  // Emitted per level when the run defines regions (the nt band is expanded from the
-  // aa one by the parent frame). Matched exactly like the parent-residue track below
-  // (name plus alphabet domain); the plot's own region column carries that domain,
-  // unlike the one built for the downstream export.
+  // Emitted per level when the run defines regions. Matched exactly like the parent-residue
+  // track below (name plus alphabet domain); the plot's own region column carries that
+  // domain, unlike the one built for the downstream export.
   const regionCol = pCols.find(
     (c) => c.spec.name === REGION_COLUMN && alphabetOf(c.spec) === level.value,
   );

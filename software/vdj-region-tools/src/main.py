@@ -491,6 +491,38 @@ def cmd_apply_feature(args):
         json.dump(overlay, fh)
 
 
+def cmd_expand_regions_nt(args):
+    """Per-nt region band for the nucleotide composition map, from the resolved overlay.
+
+    mitool's aa region-annotation drops every region not codon-aligned at the parent frame
+    (such a region has no aa column), so deriving the nt band from it would lose any region whose
+    nt boundaries are not codon-aligned — exactly the data the nt map exists to show. Reading the
+    overlay's own nt spans keeps every region at its exact boundaries, codon-aligned or not, and needs no
+    frame. region = the widest span over a position, subRegion = the narrowest (a graft inside
+    its region); where nothing nests the two are equal. This is mitool's own rule at nt
+    resolution (RepertoireTsvExporter writes the aa table the same way)."""
+    with open(args.regions, encoding="utf-8") as fh:
+        overlay = json.load(fh)
+    with open(args.out, "w", encoding="utf-8") as fh:
+        fh.write("parentId\tposition\tregion\tsubRegion\n")
+        for pid, ps in overlay.get("parents", {}).items():
+            outer, inner = {}, {}
+            for r in ps.get("regions", []):
+                for sp in [r] + r.get("children", []):
+                    begin, end = int(sp["begin"]), int(sp["end"])
+                    width = end - begin
+                    for pos in range(begin, end):
+                        o = outer.get(pos)
+                        if o is None or width > o[0]:
+                            outer[pos] = (width, sp["name"])
+                        i = inner.get(pos)
+                        if i is None or width < i[0]:
+                            inner[pos] = (width, sp["name"])
+            for pos in sorted(outer):
+                # 1-based positions, matching the nt state-matrix / nt-parent-residues axis.
+                fh.write(f"{pid}\t{pos + 1}\t{outer[pos][1]}\t{inner[pos][1]}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description="VDJ region auto-annotation glue.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -524,6 +556,12 @@ def main():
     p_app.add_argument("--assembling-feature", dest="assembling_feature", required=True)
     p_app.add_argument("--out", required=True)
     p_app.set_defaults(func=cmd_apply_feature)
+
+    p_exp = sub.add_parser("expand-regions-nt",
+                           help="resolved overlay -> per-nt region band for the nt composition map")
+    p_exp.add_argument("--regions", required=True)
+    p_exp.add_argument("--out", required=True)
+    p_exp.set_defaults(func=cmd_expand_regions_nt)
 
     args = parser.parse_args()
     args.func(args)

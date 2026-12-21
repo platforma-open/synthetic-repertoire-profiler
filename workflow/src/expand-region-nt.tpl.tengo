@@ -1,51 +1,35 @@
-// Nucleotide region band, derived from the amino-acid one. mitool writes region
-// membership at aa positions only; each aa position covers three nt positions in
-// the parent's reading frame, so one aa row becomes three nt rows:
-//   nt (1-based) = frame + 3*(aaPos-1) + 1 + off, off in {0,1,2}
-// `frame` is the nt offset where the aa translation starts, read from parents.tsv.
-// This is the exact inverse of mitool's aa conversion (r.begin - frame)/3, so the
-// band lands on the same nt positions as the composition cells.
+// Per-nt region band for the nucleotide composition map, from the resolved `--parent-regions`
+// overlay (the same JSON mitool consumes). Not expanded from the aa region-annotation: mitool
+// drops any region not codon-aligned at the parent frame, so a region that is not codon-aligned
+// would vanish if the nt band rode on the aa one. Reading the overlay's nt spans keeps every
+// region at its exact boundaries. The overlay arrives either as a JSON string (a manual scheme
+// with no assembling feature) or as a file (the auto-detect and feature paths).
 
 self := import("@platforma-sdk/workflow-tengo:tpl")
-pt := import("@platforma-sdk/workflow-tengo:pt")
+exec := import("@platforma-sdk/workflow-tengo:exec")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+
+vdjToolsSw := assets.importSoftware("@platforma-open/milaboratories.synthetic-repertoire-profiler.vdj-region-tools:main")
 
 self.defineOutputs("table")
 
-self.awaitState("InputsLocked")
-self.awaitState("regionTable", "ResourceReady")
-self.awaitState("parentsTable", "ResourceReady")
-
 self.body(func(inputs) {
-	wf := pt.workflow().name("expand region annotation to nt").inMediumQueue()
-
-	// inferSchema:false keeps every column String; cast only the two we do maths on.
-	region := wf.frame({ file: inputs.regionTable, xsvType: "tsv" }, { id: "region", inferSchema: false }).
-		select(
-			pt.col("parentId"),
-			pt.col("position").cast("Long").alias("aaPos"),
-			pt.col("region"),
-			pt.col("subRegion")
-		)
-	parents := wf.frame({ file: inputs.parentsTable, xsvType: "tsv" }, { id: "parents", inferSchema: false }).
-		select(pt.col("parentId"), pt.col("frame").cast("Long").alias("frame"))
-
-	base := region.join(parents, { how: "inner", on: ["parentId"] })
-
-	// One nt row per codon offset. The position axis is a String, so cast back.
-	ntRow := func(off) {
-		return base.select(
-			pt.col("parentId"),
-			pt.col("aaPos").multiply(3).plus(pt.col("frame")).minus(2).plus(off).cast("String").alias("position"),
-			pt.col("region"),
-			pt.col("subRegion")
-		)
+	builder := exec.builder().
+		name("vdj-region-tools expand-regions-nt").
+		software(vdjToolsSw).
+		arg("expand-regions-nt").
+		arg("--regions").arg("parents.regions.json").
+		arg("--out").arg("nt-region-annotation.tsv").
+		saveFile("nt-region-annotation.tsv").
+		printErrStreamToStdout().
+		cpu(1).mem("1GiB")
+	if !is_undefined(inputs.parentRegionsJson) {
+		builder = builder.writeFile("parents.regions.json", inputs.parentRegionsJson)
+	} else {
+		builder = builder.addFile("parents.regions.json", inputs.parentRegionsFile)
 	}
-	pt.concat([ntRow(0), ntRow(1), ntRow(2)]).
-		save("table.tsv", { xsvType: "tsv" })
-
-	result := wf.run()
 
 	return {
-		table: result.getFile("table.tsv")
+		table: builder.run().getFile("nt-region-annotation.tsv")
 	}
 })
