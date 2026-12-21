@@ -642,11 +642,20 @@ export type BlockData = {
   graphStateMutationHistogram: GraphMakerState;
   graphStateStateHeatmap: GraphMakerState;
   graphStateStateHeatmapPerSample: GraphMakerState;
-  // Which map the Residue Composition page shows.
+  // The nucleotide counterparts of the two graph states above. The page keeps one
+  // saved state per level because a heat map's x and y axes are read-only and
+  // alphabet-specific, so a single shared state could not hold both maps' axes.
+  graphStateStateHeatmapNt: GraphMakerState;
+  graphStateStateHeatmapPerSampleNt: GraphMakerState;
+  // Which tab (pooled / per-sample) the Residue Composition page shows.
   stateHeatmapTab: StateHeatmapTab;
+  // Which alphabet the page shows. Honoured only when that level's matrix is
+  // exported; the page falls back to the one available level otherwise.
+  stateHeatmapLevel: StateHeatmapLevel;
 };
 
 export type StateHeatmapTab = "pooled" | "perSample";
+export type StateHeatmapLevel = "aminoacid" | "nucleotide";
 
 /** Workflow-facing args projected from `BlockData` by `.args(...)`. */
 export type BlockArgs = {
@@ -771,7 +780,11 @@ type LateInitFields =
 type BlockDataV13 = Omit<BlockDataV14, LateInitFields> &
   Partial<Pick<BlockDataV14, LateInitFields>>;
 type BlockDataV14 = Omit<BlockDataV17, "graphStateStateHeatmapPerSample" | "stateHeatmapTab">;
-type BlockDataV17 = Omit<BlockData, "assemblingFeature" | "imputeGermline">;
+type BlockDataV17 = Omit<BlockDataV18, "assemblingFeature" | "imputeGermline">;
+type BlockDataV18 = Omit<
+  BlockData,
+  "graphStateStateHeatmapNt" | "graphStateStateHeatmapPerSampleNt" | "stateHeatmapLevel"
+>;
 
 export const DEFAULT_MUTATION_HISTOGRAM_GRAPH_STATE: GraphMakerState = {
   title: "Mutation Distribution",
@@ -821,18 +834,40 @@ export const DEFAULT_STATE_HEATMAP_GRAPH_STATE: GraphMakerState = {
       hideAxisLabels: false,
       cellSize: 20,
     },
-    other: { stickyAxes: true, stickyLegend: true },
+    // The All Samples map is one short band (four nt rows, ~twenty aa). A legend
+    // beside it is taller than the map, so it wraps into columns and spreads wide.
+    // Put it under the map instead. The per-sample maps stack taller and keep it
+    // beside (legendPosition "right" below).
+    other: { stickyAxes: true, stickyLegend: true, legendPosition: "bottom" },
   },
 };
 
 export const DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE: GraphMakerState = {
   ...DEFAULT_STATE_HEATMAP_GRAPH_STATE,
   title: "Per-position residue composition per sample",
-  // One sample per row: each map is as wide as a long parent's position axis.
+  // One sample per row: each map is as wide as a long parent's position axis. Stacked
+  // samples give the chart height, so the legend stays beside it, overriding the
+  // pooled default of "bottom".
   axesSettings: {
     ...DEFAULT_STATE_HEATMAP_GRAPH_STATE.axesSettings,
-    other: { ...DEFAULT_STATE_HEATMAP_GRAPH_STATE.axesSettings?.other, facetColumns: 1 },
+    other: {
+      ...DEFAULT_STATE_HEATMAP_GRAPH_STATE.axesSettings?.other,
+      facetColumns: 1,
+      legendPosition: "right",
+    },
   },
+};
+
+// Same settings as the aa defaults; only the title changes, so a nt map is not
+// titled "residue composition".
+export const DEFAULT_STATE_HEATMAP_GRAPH_STATE_NT: GraphMakerState = {
+  ...DEFAULT_STATE_HEATMAP_GRAPH_STATE,
+  title: "Per-position nucleotide composition",
+};
+
+export const DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE_NT: GraphMakerState = {
+  ...DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE,
+  title: "Per-position nucleotide composition per sample",
 };
 
 function withSticky(
@@ -844,6 +879,19 @@ function withSticky(
     axesSettings: {
       ...state.axesSettings,
       other: { ...state.axesSettings?.other, ...sticky },
+    },
+  };
+}
+
+function withLegendPosition(
+  state: GraphMakerState,
+  legendPosition: "right" | "bottom",
+): GraphMakerState {
+  return {
+    ...state,
+    axesSettings: {
+      ...state.axesSettings,
+      other: { ...state.axesSettings?.other, legendPosition },
     },
   };
 }
@@ -967,10 +1015,27 @@ export const dataModel = new DataModelBuilder({ kind })
     }),
   }))
   // Existing projects assembled the whole parent, so they keep doing so.
-  .migrate<BlockData>("v18", (v17) => ({
+  .migrate<BlockDataV18>("v18", (v17) => ({
     ...v17,
     assemblingFeature: "Full" as const,
     imputeGermline: false,
+  }))
+  // The Residue Composition page gained an AA/NT switch, so each level now keeps its
+  // own saved graph state. The nt states start from the defaults; the existing aa
+  // states carry over. The All Samples maps put their legend under the map — a short
+  // band wraps a legend placed beside it — while per-sample keeps it beside; the nt
+  // defaults already carry these positions, so only the carried-over aa states are
+  // patched here. Default the shown level to aa, as before.
+  .migrate<BlockData>("v19", (v18) => ({
+    ...v18,
+    graphStateStateHeatmap: withLegendPosition(v18.graphStateStateHeatmap, "bottom"),
+    graphStateStateHeatmapPerSample: withLegendPosition(
+      v18.graphStateStateHeatmapPerSample,
+      "right",
+    ),
+    graphStateStateHeatmapNt: { ...DEFAULT_STATE_HEATMAP_GRAPH_STATE_NT },
+    graphStateStateHeatmapPerSampleNt: { ...DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE_NT },
+    stateHeatmapLevel: "aminoacid" as const,
   }))
   // The block's defaults. Data from params is `applyParams(defaults, params)`, so the
   // fields the kind's params describe take their defaults from the same function.
@@ -988,7 +1053,10 @@ export const dataModel = new DataModelBuilder({ kind })
     graphStateMutationHistogram: { ...DEFAULT_MUTATION_HISTOGRAM_GRAPH_STATE },
     graphStateStateHeatmap: { ...DEFAULT_STATE_HEATMAP_GRAPH_STATE },
     graphStateStateHeatmapPerSample: { ...DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE },
+    graphStateStateHeatmapNt: { ...DEFAULT_STATE_HEATMAP_GRAPH_STATE_NT },
+    graphStateStateHeatmapPerSampleNt: { ...DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE_NT },
     stateHeatmapTab: "pooled" as const,
+    stateHeatmapLevel: "aminoacid" as const,
   }));
 
 const DNA_IUPAC_RE = /^[ACGTacgtMKRYWSBDHVNmkrywsbdhvn]*$/;
@@ -1790,7 +1858,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       { type: "link", href: "/mutation-histogram", label: "Mutation Distribution" },
     ];
     // Reads the state matrix, so it has nothing to show without one.
-    if (ctx.data.exportStateMatrix)
+    if (ctx.data.exportStateMatrix || ctx.data.exportNtStateMatrix)
       items.push({ type: "link", href: "/state-heatmap", label: "Residue Composition" });
     // NT known analysis runs only with an nt known set (--known); aa known
     // analysis runs with an aa set (--known-aa) or is derived from the nt set.

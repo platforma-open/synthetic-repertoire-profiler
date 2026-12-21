@@ -1,47 +1,22 @@
 <script setup lang="ts">
 import type { PredefinedGraphOption } from "@milaboratories/graph-maker";
 import { GraphMaker } from "@milaboratories/graph-maker";
-import type { StateHeatmapTab } from "@platforma-open/milaboratories.synthetic-repertoire-profiler.model";
+import type {
+  StateHeatmapLevel,
+  StateHeatmapTab,
+} from "@platforma-open/milaboratories.synthetic-repertoire-profiler.model";
 import {
   DEFAULT_STATE_HEATMAP_GRAPH_STATE,
+  DEFAULT_STATE_HEATMAP_GRAPH_STATE_NT,
   DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE,
+  DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE_NT,
 } from "@platforma-open/milaboratories.synthetic-repertoire-profiler.model";
 import type { PColumnIdAndSpec, PColumnSpec } from "@platforma-sdk/model";
-import { PlTabs } from "@platforma-sdk/ui-vue";
+import { PlBtnGroup, PlTabs } from "@platforma-sdk/ui-vue";
 import { computed } from "vue";
 import { useApp } from "./app";
 
 const app = useApp();
-
-// GraphMaker reads its state eagerly, so guarantee a non-undefined object. A project created
-// before this field reached `.init()` has it undefined until the v14 migration backfills it; the
-// fallback keeps the page rendering meanwhile.
-const graphState = computed({
-  get: () => app.model.data.graphStateStateHeatmap ?? { ...DEFAULT_STATE_HEATMAP_GRAPH_STATE },
-  set: (v) => {
-    app.model.data.graphStateStateHeatmap = v;
-  },
-});
-// Undefined until the v15 migration has run on an older project.
-const perSampleGraphState = computed({
-  get: () =>
-    app.model.data.graphStateStateHeatmapPerSample ?? {
-      ...DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE,
-    },
-  set: (v) => {
-    app.model.data.graphStateStateHeatmapPerSample = v;
-  },
-});
-
-const TABS = [
-  { label: "All samples", value: "pooled" },
-  { label: "Per sample", value: "perSample" },
-] as const satisfies readonly { label: string; value: StateHeatmapTab }[];
-
-const tab = computed({
-  get: () => app.model.data.stateHeatmapTab ?? "pooled",
-  set: (value: StateHeatmapTab) => (app.model.data.stateHeatmapTab = value),
-});
 
 const PARENT_ID_AXIS = "pl7.app/repertoire/parentId";
 const POSITION_AXIS = "pl7.app/repertoire/position";
@@ -55,15 +30,78 @@ const ALPHABET_DOMAIN = "pl7.app/alphabet";
 
 const alphabetOf = (spec: PColumnSpec) => spec.domain?.[ALPHABET_DOMAIN];
 
-// aa is preferred because nt columns exist only when nucleotide export is on. The
-// nt cells and tracks ride in the same frame, so switching level is a picker
-// change rather than a re-run.
-const level = computed(() => {
+// Which levels the run exported, read off the frequency columns. aa comes first,
+// so it stays the default when both are present. The nt cells and tracks ride in
+// the same frame, so switching level is a picker change, not a re-run.
+const availableLevels = computed<StateHeatmapLevel[]>(() => {
   const pCols = app.model.outputs.stateHeatmapPCols;
-  if (!pCols) return undefined;
+  if (!pCols) return [];
   const freq = pCols.filter((c) => c.spec.name === FREQUENCY_COLUMN);
-  if (freq.length === 0) return undefined;
-  return freq.some((c) => alphabetOf(c.spec) === "aminoacid") ? "aminoacid" : "nucleotide";
+  const levels: StateHeatmapLevel[] = [];
+  if (freq.some((c) => alphabetOf(c.spec) === "aminoacid")) levels.push("aminoacid");
+  if (freq.some((c) => alphabetOf(c.spec) === "nucleotide")) levels.push("nucleotide");
+  return levels;
+});
+
+// The shown level: the saved choice when its matrix is exported, else the one
+// available level. undefined only before the block has run.
+const level = computed<StateHeatmapLevel | undefined>({
+  get: () => {
+    const avail = availableLevels.value;
+    if (avail.length === 0) return undefined;
+    const saved = app.model.data.stateHeatmapLevel;
+    return saved && avail.includes(saved) ? saved : avail[0];
+  },
+  set: (v) => {
+    if (v) app.model.data.stateHeatmapLevel = v;
+  },
+});
+
+const LEVEL_OPTIONS = [
+  { label: "Amino acid", value: "aminoacid" },
+  { label: "Nucleotide", value: "nucleotide" },
+] as const satisfies readonly { label: string; value: StateHeatmapLevel }[];
+const levelOptions = computed(() =>
+  LEVEL_OPTIONS.filter((o) => availableLevels.value.includes(o.value)),
+);
+const showLevelSwitch = computed(() => availableLevels.value.length > 1);
+
+// GraphMaker reads its state eagerly, so guarantee a non-undefined object. Each
+// level keeps its own saved state: x and y are read-only and alphabet-specific,
+// so one shared state could not carry both maps' axes.
+const graphState = computed({
+  get: () =>
+    level.value === "nucleotide"
+      ? (app.model.data.graphStateStateHeatmapNt ?? { ...DEFAULT_STATE_HEATMAP_GRAPH_STATE_NT })
+      : (app.model.data.graphStateStateHeatmap ?? { ...DEFAULT_STATE_HEATMAP_GRAPH_STATE }),
+  set: (v) => {
+    if (level.value === "nucleotide") app.model.data.graphStateStateHeatmapNt = v;
+    else app.model.data.graphStateStateHeatmap = v;
+  },
+});
+const perSampleGraphState = computed({
+  get: () =>
+    level.value === "nucleotide"
+      ? (app.model.data.graphStateStateHeatmapPerSampleNt ?? {
+          ...DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE_NT,
+        })
+      : (app.model.data.graphStateStateHeatmapPerSample ?? {
+          ...DEFAULT_STATE_HEATMAP_PER_SAMPLE_GRAPH_STATE,
+        }),
+  set: (v) => {
+    if (level.value === "nucleotide") app.model.data.graphStateStateHeatmapPerSampleNt = v;
+    else app.model.data.graphStateStateHeatmapPerSample = v;
+  },
+});
+
+const TABS = [
+  { label: "All samples", value: "pooled" },
+  { label: "Per sample", value: "perSample" },
+] as const satisfies readonly { label: string; value: StateHeatmapTab }[];
+
+const tab = computed({
+  get: () => app.model.data.stateHeatmapTab ?? "pooled",
+  set: (value: StateHeatmapTab) => (app.model.data.stateHeatmapTab = value),
 });
 
 const findValueColumn = (name: string): PColumnIdAndSpec | undefined => {
@@ -115,10 +153,9 @@ const buildDefaultOptions = (
   ];
 
   // Region bands under the position axis, so region boundaries read off the map.
-  // Emitted only when the run defines regions, and aa-positioned — so it rides the
-  // aa map alone. Matched exactly like the parent-residue track below (name plus
-  // alphabet domain); the plot's own region column carries that domain, unlike the
-  // one built for the downstream export.
+  // Emitted per level when the run defines regions. Matched exactly like the parent-residue
+  // track below (name plus alphabet domain); the plot's own region column carries that
+  // domain, unlike the one built for the downstream export.
   const regionCol = pCols.find(
     (c) => c.spec.name === REGION_COLUMN && alphabetOf(c.spec) === level.value,
   );
@@ -162,10 +199,14 @@ const notRun = { noPframe: { title: "Run the block on the Main tab to see the pl
     across the 20 residues plus gap. Past 27 distinct states (many multi-residue
     insertions) it still wraps; graph-maker honours only a palette NAME for
     annotation tracks, not an explicit residue->colour map.
+
+    The level switch forces a re-mount via `key`: the nt map keeps its own saved
+    graph state, so a fresh mount applies that level's default-options to its
+    read-only x and y axes.
   -->
   <GraphMaker
     v-if="tab === 'pooled'"
-    key="pooled"
+    :key="'pooled-' + level"
     v-model="graphState"
     chart-type="heatmap"
     :p-frame="app.model.outputs.stateHeatmapPf"
@@ -175,13 +216,16 @@ const notRun = { noPframe: { title: "Run the block on the Main tab to see the pl
     :status-text="notRun"
   >
     <template #titleLineSlot>
-      <PlTabs v-model="tab" :options="TABS" :top-line="false" />
+      <div class="state-heatmap__controls">
+        <PlTabs v-model="tab" :options="TABS" :top-line="false" />
+        <PlBtnGroup v-if="showLevelSwitch" v-model="level" :options="levelOptions" />
+      </div>
     </template>
   </GraphMaker>
 
   <GraphMaker
     v-else
-    key="perSample"
+    :key="'perSample-' + level"
     v-model="perSampleGraphState"
     chart-type="heatmap"
     :p-frame="app.model.outputs.stateHeatmapPf"
@@ -191,7 +235,18 @@ const notRun = { noPframe: { title: "Run the block on the Main tab to see the pl
     :status-text="notRun"
   >
     <template #titleLineSlot>
-      <PlTabs v-model="tab" :options="TABS" :top-line="false" />
+      <div class="state-heatmap__controls">
+        <PlTabs v-model="tab" :options="TABS" :top-line="false" />
+        <PlBtnGroup v-if="showLevelSwitch" v-model="level" :options="levelOptions" />
+      </div>
     </template>
   </GraphMaker>
 </template>
+
+<style scoped>
+.state-heatmap__controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+</style>

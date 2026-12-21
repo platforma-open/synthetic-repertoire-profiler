@@ -605,12 +605,13 @@ ACGTACGT..."
       <PlTooltip class="info" position="top">
         <template #tooltip>
           On by default. Records which amino acid each variant carries at every position of the
-          parent sequence. This is what the Residue Composition page draws — use it to find
-          positions where a residue is over- or under-represented, for example a synthesis artifact
-          or a site under selection. It holds one entry per variant per position, so it grows
-          quickly with library size: on very large libraries it becomes the slowest part of the run
-          and can stop it finishing. Turning it off also removes the Residue Composition page.
-          Variant tables, abundances and known-variant results are unaffected.
+          parent sequence. This draws the amino-acid map on the Residue Composition page — use it to
+          find positions where a residue is over- or under-represented, for example a synthesis
+          artifact or a site under selection. It holds one entry per variant per position, so it
+          grows quickly with library size: on very large libraries it becomes the slowest part of
+          the run and can stop it finishing. Turning it off removes the amino-acid map; the page
+          stays if the NT state matrix is on. Variant tables, abundances and known-variant results
+          are unaffected.
         </template>
       </PlTooltip>
     </PlCheckbox>
@@ -622,9 +623,10 @@ ACGTACGT..."
           Off by default. The same table at the nucleotide level, so it has three times the
           positions of the amino-acid one and is the most expensive output the block produces. Use
           it to spot synthesis artifacts — bad triplets or hairpins — that show up as
-          under-represented variants but leave no trace in the amino-acid view. Independent of the
-          other two checkboxes: you can take this matrix without the nt tables, or the nt tables
-          without it.
+          under-represented variants but leave no trace in the amino-acid view. It draws the
+          nucleotide map on the Residue Composition page; with both matrices on, a switch there
+          picks the level. Independent of the other two checkboxes: you can take this matrix without
+          the nt tables, or the nt tables without it.
         </template>
       </PlTooltip>
     </PlCheckbox>

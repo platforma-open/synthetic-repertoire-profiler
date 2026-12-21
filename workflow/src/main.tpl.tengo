@@ -30,6 +30,7 @@ aggregateVariantsTpl := assets.importTemplate(":aggregate-variants")
 aggregateStateMatrixTpl := assets.importTemplate(":aggregate-state-matrix")
 computeStateHeatmapTpl := assets.importTemplate(":compute-state-heatmap")
 aggregateParentTablesTpl := assets.importTemplate(":aggregate-parent-tables")
+expandRegionNtTpl := assets.importTemplate(":expand-region-nt")
 parentSubRegionsTpl := assets.importTemplate(":parent-subregions")
 aggregateKnownTpl := assets.importTemplate(":aggregate-known")
 processKnownSetTpl := assets.importTemplate(":process-known-set")
@@ -964,11 +965,10 @@ wf.body(func(args) {
 	if exportNtStateMatrix {
 		addStateComposition("ntPerSample/", "ntStateComposition", ntTrace)
 	}
-	// Region membership as a second [parentId, position] track. The cross-sample
-	// region table is aa-positioned, so it rides the aa map only. Imported here a
-	// second time under the plot's own column identity (alphabet domain, so it is
-	// pinned to the aa level inside a frame that may also hold nt positions) rather
-	// than borrowing the column built for the downstream export.
+	// Region membership as a second [parentId, position] track. mitool writes it at aa
+	// positions. Imported here a second time under the plot's own column identity
+	// (alphabet domain, so it is pinned to its level inside a frame that holds both)
+	// rather than borrowing the column built for the downstream export.
 	if !is_undefined(regionAnnotationTsv) {
 		hmRegionCols := xsv.importFile(
 			regionAnnotationTsv,
@@ -986,6 +986,33 @@ wf.body(func(args) {
 		)
 		for k, v in hmRegionCols {
 			stateHeatmapPfBuilder.add("aa/region/" + k, aaTrace.inject(v.spec), v.data)
+		}
+	}
+	// The nt band comes from the region overlay, not the aa band, so it still renders when the aa
+	// band is empty: a scheme whose regions are not codon-aligned has no aa
+	// region-annotation (mitool emits aa positions only), yet every nt feature still belongs on
+	// the nt map. The overlay is a JSON string on the manual-no-feature path, a file otherwise.
+	if exportNtStateMatrix && rc.hasRegions {
+		ntRegionRun := render.createEphemeral(expandRegionNtTpl, {
+			parentRegionsJson: parentRegionsJson,
+			parentRegionsFile: parentRegionsFile
+		})
+		hmNtRegionCols := xsv.importFile(
+			ntRegionRun.output("table"),
+			"tsv",
+			{
+				axes: [
+					columnSpecs.parentIdAxisSpec("Parent"),
+					columnSpecs.positionAxisSpec("nucleotide", "Position nt")
+				],
+				columns: columnSpecs.heatmapRegionColumns("nucleotide", rc.hasSubRegions),
+				storageFormat: "Parquet",
+				partitionKeyLength: 0
+			},
+			{ splitDataAndSpec: true }
+		)
+		for k, v in hmNtRegionCols {
+			stateHeatmapPfBuilder.add("nt/region/" + k, ntTrace.inject(v.spec), v.data)
 		}
 	}
 	stateHeatmapPf := stateHeatmapPfBuilder.build()

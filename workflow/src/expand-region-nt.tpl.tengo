@@ -1,0 +1,35 @@
+// Per-nt region band for the nucleotide composition map, from the resolved `--parent-regions`
+// overlay (the same JSON mitool consumes). Not expanded from the aa region-annotation: mitool
+// drops any region not codon-aligned at the parent frame, so a region that is not codon-aligned
+// would vanish if the nt band rode on the aa one. Reading the overlay's nt spans keeps every
+// region at its exact boundaries. The overlay arrives either as a JSON string (a manual scheme
+// with no assembling feature) or as a file (the auto-detect and feature paths).
+
+self := import("@platforma-sdk/workflow-tengo:tpl")
+exec := import("@platforma-sdk/workflow-tengo:exec")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+
+vdjToolsSw := assets.importSoftware("@platforma-open/milaboratories.synthetic-repertoire-profiler.vdj-region-tools:main")
+
+self.defineOutputs("table")
+
+self.body(func(inputs) {
+	builder := exec.builder().
+		name("vdj-region-tools expand-regions-nt").
+		software(vdjToolsSw).
+		arg("expand-regions-nt").
+		arg("--regions").arg("parents.regions.json").
+		arg("--out").arg("nt-region-annotation.tsv").
+		saveFile("nt-region-annotation.tsv").
+		printErrStreamToStdout().
+		cpu(1).mem("1GiB")
+	if !is_undefined(inputs.parentRegionsJson) {
+		builder = builder.writeFile("parents.regions.json", inputs.parentRegionsJson)
+	} else {
+		builder = builder.addFile("parents.regions.json", inputs.parentRegionsFile)
+	}
+
+	return {
+		table: builder.run().getFile("nt-region-annotation.tsv")
+	}
+})
