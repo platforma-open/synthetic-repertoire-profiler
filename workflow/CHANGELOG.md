@@ -1,5 +1,7 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.workflow
 
+## 1.11.2
+
 ## 1.11.1
 
 ### Patch Changes

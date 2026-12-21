@@ -1,5 +1,12 @@
 # @platforma-open/milaboratories.synthetic-repertoire-profiler.ui
 
+## 1.11.2
+
+### Patch Changes
+
+- 44fb9f6: Filter heatmap metadata columns by alphabet
+  - @platforma-open/milaboratories.synthetic-repertoire-profiler.model@1.11.2
+
 ## 1.11.1
 
 ### Patch Changes
