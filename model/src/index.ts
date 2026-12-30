@@ -581,7 +581,8 @@ export type BlockData = {
   parentCheck?: ParentCheck;
   // The key of the parents an open window waits for the check of: Run is held only then
   // (isParentCheckPending). A block no window has opened has no mark and runs unchecked, because
-  // nothing would copy the result for it. Never in args.
+  // nothing would copy the result for it. If the window closes before the result comes, Run stays
+  // held until the block is opened again. Never in args.
   parentCheckAwaited?: string;
 
   // Optional per-parent region schemes (FR/CDR or custom), keyed by parent id.

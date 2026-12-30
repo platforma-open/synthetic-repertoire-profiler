@@ -126,6 +126,11 @@ blockTest(
           ["other", undefined],
         ],
       },
+      // Nothing is left for repseqio to annotate, and the report still comes.
+      allFail: {
+        settings: { parentSequence: fasta(["short", GOOD.slice(0, 90)]) },
+        failing: [["short", undefined]],
+      },
       scfvDomain: {
         settings: { parentSequence: fasta(["s1", GOOD + LINKER + NOT_VDJ]), ...scfv("s1") },
         failing: [["s1", "VL"]],
