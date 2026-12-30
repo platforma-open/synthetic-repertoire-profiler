@@ -35,8 +35,10 @@ A third step, `apply-feature`, serves a manually drawn scheme: it resolves the a
 feature against each parent's real length, so the part of the parent past the last region is
 filled from the parent unless the feature reaches into it.
 
-Fail-fast (per-domain, named) when a CDR3 motif isn't found or repseqio did not place
-the required anchors — the run stops rather than mis-annotating.
+A parent that cannot be annotated (no CDR3 motif, anchors repseqio did not place, a region off
+the reading frame) never fails `split`: it is recorded in splits.json, and `assemble` decides.
+By default `assemble` stops the run and names every such parent. With `--report` it writes them
+to a JSON file instead and succeeds, which is how the block checks the parents before Run.
 """
 
 import argparse
@@ -66,6 +68,9 @@ MOTIF = re.compile(
 )
 SEARCH_START_AA = 80
 
+# What mitool's nucleotide alphabet reads: the bases and the IUPAC ambiguity codes.
+NOT_NUCLEOTIDE = re.compile(r"[^ACGTNRYSWKMBDHV]")
+
 # Anchor points repseqio's inferPoints places on the V and J genes. VEnd/JBegin are
 # germline-contribution markers we don't need for the region partition.
 V_REQUIRED = ["FR1Begin", "CDR1Begin", "FR2Begin", "CDR2Begin", "FR3Begin", "CDR3Begin"]
@@ -80,6 +85,53 @@ VDJ_REGIONS_NAMES = ["FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"]
 def die(msg):
     print(f"vdj-region-tools: {msg}", file=sys.stderr)
     sys.exit(1)
+
+
+class AnnotationError(Exception):
+    """Why one parent, or one domain of it, cannot be annotated: a few words, because the block
+    lists the parents with their reasons in one line."""
+
+
+def failure(pid, message, domain=None):
+    """A parent that cannot be annotated, as splits.json and the report carry it. Without a
+    [pid] the message is about the FASTA itself."""
+    f = {"message": message}
+    if pid:
+        f["parentId"] = pid
+    if domain is not None:
+        f["domain"] = domain
+    return f
+
+
+def failure_text(f):
+    where = f"\"{f['parentId']}\"" if "parentId" in f else "FASTA"
+    if "domain" in f:
+        where += f", {f['domain']}"
+    return f"{where}: {f['message']}."
+
+
+def check_parents(parents):
+    """The parents no annotation can be made for, whatever their regions: mitool cannot read
+    them, or cannot tell them apart."""
+    if not parents:
+        return [failure(None, "no parent sequences")]
+    failures, seen, repeated = [], set(), set()
+    for pid, seq in parents:
+        if pid in seen:
+            if pid not in repeated:
+                failures.append(failure(pid, "the name is used more than once"))
+            repeated.add(pid)
+            continue
+        seen.add(pid)
+        bases = re.sub(r"\s", "", seq.upper())
+        wrong = sorted(set(NOT_NUCLEOTIDE.findall(bases)))
+        if not pid:
+            failures.append(failure(None, "a header has no name"))
+        elif not bases:
+            failures.append(failure(pid, "the sequence is empty"))
+        elif wrong:
+            failures.append(failure(pid, f"contains letters that are not nucleotides ({', '.join(wrong)})"))
+    return failures
 
 
 def translate(nt):
@@ -114,7 +166,7 @@ def parse_fasta(text):
     return records
 
 
-def split_domain(label, seq):
+def split_domain(seq):
     """Return (v_seq, j_seq, split_offset). Raise on a missing/short CDR3 motif."""
     clean = re.sub(r"[^ACGT]", "N", seq.upper().replace(" ", ""))  # IUPAC/unknown -> N
     # repseqio fromFasta rejects wildcard nucleotides, so N -> A for the gene sequences
@@ -123,8 +175,7 @@ def split_domain(label, seq):
     aa = translate(clean)
     m = MOTIF.search(aa[SEARCH_START_AA:])
     if not m:
-        die(f"{label}: CDR3 motif not found (not a canonical V-domain?). "
-            f"Turn off VDJ auto-detect and annotate this dataset manually.")
+        raise AnnotationError("no CDR3 found")
     pattern_start = SEARCH_START_AA + m.start()
     cdr3_aa_len = len(m.group(1)) + 1  # include leading Cys
     cdr3_start_nt = pattern_start * 3
@@ -147,7 +198,7 @@ def missing(anchors, keys):
     return [k for k in keys if k not in anchors or int(anchors[k]) < 0]
 
 
-def domain_regions(label, v, j, v_len, shift):
+def domain_regions(v, j, v_len, shift):
     """FR1..FR4 for one V-domain, in parent coordinates. [v]/[j] are the domain's V/J
     anchor maps (J in the J-half frame, so offset by [v_len]); [shift] moves the whole
     domain into the parent frame. Every region must be codon-aligned at frame 0 — mitool
@@ -159,9 +210,8 @@ def domain_regions(label, v, j, v_len, shift):
         # J half scored below the inferPoints threshold, which is easy to retune.
         gaps = ([f"V:{k}" for k in missing(v, V_REQUIRED)]
                 + [f"J:{k}" for k in missing(j, J_REQUIRED)])
-        die(f"{label}: germline inference did not place {', '.join(gaps)} "
-            f"(engineered scaffold, or the half scored below the inferPoints threshold). "
-            f"Turn off VDJ auto-detect and annotate manually.")
+        print(f"vdj-region-tools: anchors not placed: {', '.join(gaps)}", file=sys.stderr)
+        raise AnnotationError("not similar to any known antibody or TCR gene")
     # V anchors start at 0 of the V-half; J anchors shift by the V length. CDR3 spans
     # CDR3Begin (V) -> FR4Begin (J). Then the whole domain shifts into the parent frame.
     cdr3_end = v_len + int(j["FR4Begin"])
@@ -178,9 +228,7 @@ def domain_regions(label, v, j, v_len, shift):
         r["begin"] += shift
         r["end"] += shift
         if r["begin"] % 3 != 0 or r["end"] % 3 != 0:
-            die(f"{label}: region {r['name']} is not codon-aligned "
-                f"([{r['begin']},{r['end']})); VDJ auto-detect needs in-frame parents. "
-                f"Turn it off and annotate this dataset manually.")
+            raise AnnotationError(f"the length of {r['name']} is not a multiple of 3")
     return regions
 
 
@@ -336,45 +384,50 @@ def copy_manual_region(r):
 def cmd_split(args):
     with open(args.input, encoding="utf-8") as fh:
         parents = parse_fasta(fh.read())
-    if not parents:
-        die("no parent sequences found in the input FASTA.")
+    failures = check_parents(parents)
+    unreadable = {f.get("parentId", "") for f in failures}
+    v_records, j_records, domains = [], [], {}
 
-    v_records, j_records, splits = [], [], {}
+    def add_domain(pid, seq, record, domain=None):
+        # Gene names are sequential, not the parent id: repseqio cuts a gene name at `|`, and
+        # refuses the V and J gene of one parent as the same gene.
+        try:
+            v_seq, j_seq, offset = split_domain(seq)
+        except AnnotationError as e:
+            failures.append(failure(pid, str(e), domain))
+            return
+        key = f"g{len(domains)}"
+        v_records.append((f"{key}_Vgene", v_seq))
+        j_records.append((f"{key}_Jgene", j_seq))
+        domains[key] = {"pid": pid, "vLen": offset, **record}
+
     if args.scheme:
         # scFv: subdivide only the auto-detect domains, each within its own drawn span.
-        # Gene keys are sequential (`g0`, `g1`…) so a parent id with odd characters cannot
-        # collide with repseqio's gene-name parsing; splits.json maps each key back.
         scheme = read_scheme(args.scheme)
         by_id = dict(parents)
-        n = 0
-        for pid, ps in scheme.items():
-            seq = by_id.get(pid)
-            if seq is None:
-                die(f"parent '{pid}': in the region scheme but not in the parents FASTA.")
-            for r in ps.get("regions", []):
-                if not r.get("autoDetect"):
-                    continue
-                begin, end = int(r["begin"]), int(r["end"])
-                label = f"parent '{pid}' domain '{r['name']}'"
-                v_seq, j_seq, offset = split_domain(label, seq[begin:end])
-                key = f"g{n}"
-                n += 1
-                v_records.append((f"{key}_Vgene", v_seq))
-                j_records.append((f"{key}_Jgene", j_seq))
-                splits[key] = {"pid": pid, "domain": r["name"], "domainBegin": begin, "vLen": offset}
-        if not splits:
+        marked = [(pid, r) for pid, ps in scheme.items() for r in ps.get("regions", [])
+                  if r.get("autoDetect")]
+        if not marked:
             die("the region scheme marks no domain for auto-detect.")
+        for pid, r in marked:
+            if pid in unreadable:
+                continue
+            if pid not in by_id:
+                failures.append(failure(pid, "missing from the parents FASTA"))
+                unreadable.add(pid)
+                continue
+            begin, end = int(r["begin"]), int(r["end"])
+            add_domain(pid, by_id[pid][begin:end], {"domain": r["name"], "domainBegin": begin},
+                       r["name"])
     else:
         for pid, seq in parents:
-            v_seq, j_seq, offset = split_domain(f"parent '{pid}'", seq)
-            v_records.append((f"{pid}_Vgene", v_seq))
-            j_records.append((f"{pid}_Jgene", j_seq))
-            splits[pid] = {"vLen": offset, "length": len(seq)}
+            if pid not in unreadable:
+                add_domain(pid, seq, {"length": len(seq)})
 
     write_fasta(args.v_out, v_records)
     write_fasta(args.j_out, j_records)
     with open(args.splits_out, "w", encoding="utf-8") as fh:
-        json.dump(splits, fh)
+        json.dump({"domains": domains, "failures": failures}, fh)
 
 
 def load_anchors(path):
@@ -410,36 +463,48 @@ def cmd_assemble(args):
     with open(args.splits, encoding="utf-8") as fh:
         splits = json.load(fh)
 
+    failures = splits["failures"]
+    annotated = {}  # (parent id, domain name or None) -> (domain record, regions)
+    for key, s in splits["domains"].items():
+        domain = s.get("domain")
+        try:
+            regions = domain_regions(v_anchors.get(key), j_anchors.get(key),
+                                     int(s["vLen"]), int(s.get("domainBegin", 0)))
+        except AnnotationError as e:
+            failures.append(failure(s["pid"], str(e), domain))
+            continue
+        annotated[(s["pid"], domain)] = (s, regions)
+
+    if args.report:
+        with open(args.report, "w", encoding="utf-8") as fh:
+            json.dump({"failures": failures}, fh)
+        return
+    if failures:
+        die("There are problems with the parent sequences. "
+            + " ".join(failure_text(f) for f in failures)
+            + " Correct the sequences, or set their VDJ regions manually.")
+
+    parents = {}
     if args.scheme:
         # scFv: each auto-detect domain's FR/CDR reassembled inside its own span (prefixed
         # with the domain name); every other region passes through as drawn. The `custom`
         # scheme tolerates the gaps between a germline FR4 and the next drawn region, and
         # there is no single complete feature across two chains.
-        scheme = read_scheme(args.scheme)
-        domain_key = {(s["pid"], s["domain"]): key for key, s in splits.items()}
-        parents = {}
-        for pid, ps in scheme.items():
+        for pid, ps in read_scheme(args.scheme).items():
             out = []
             for r in ps.get("regions", []):
-                if r.get("autoDetect"):
-                    key = domain_key.get((pid, r["name"]))
-                    if key is None:
-                        die(f"parent '{pid}' domain '{r['name']}': no split record "
-                            f"(the split step did not emit this domain).")
-                    s = splits[key]
-                    label = f"parent '{pid}' domain '{r['name']}'"
-                    sub = domain_regions(label, v_anchors.get(key), j_anchors.get(key),
-                                         int(s["vLen"]), int(s["domainBegin"]))
-                    # The domain is one container region (the whole-domain VH / VL sequence
-                    # column) holding its FR/CDR as children, prefixed and unique across the
-                    # parent. The children tile the container exactly, which mitool requires.
-                    children = [{"name": f"{r['name']}_{g['name']}",
-                                 "begin": g["begin"], "end": g["end"]} for g in sub]
-                    out.append({"name": r["name"],
-                                "begin": children[0]["begin"], "end": children[-1]["end"],
-                                "children": children})
-                else:
+                if not r.get("autoDetect"):
                     out.append(copy_manual_region(r))
+                    continue
+                _, sub = annotated[(pid, r["name"])]
+                # The domain is one container region (the whole-domain VH / VL sequence
+                # column) holding its FR/CDR as children, prefixed and unique across the
+                # parent. The children tile the container exactly, which mitool requires.
+                children = [{"name": f"{r['name']}_{g['name']}",
+                             "begin": g["begin"], "end": g["end"]} for g in sub]
+                out.append({"name": r["name"],
+                            "begin": children[0]["begin"], "end": children[-1]["end"],
+                            "children": children})
             parent_obj = {"scheme": "custom", "regions": out}
             # Keep a manual parent's whole-feature name so mitool still emits its whole-variant
             # column; an scFv parent has none (its two domains span two chains).
@@ -448,18 +513,14 @@ def cmd_assemble(args):
                 parent_obj["completeFeatureName"] = af
             parents[pid] = parent_obj
     else:
-        parents = {}
-        for pid, split in splits.items():
-            regions = domain_regions(f"parent '{pid}'", v_anchors.get(pid), j_anchors.get(pid),
-                                     int(split["vLen"]), 0)
+        for (pid, _), (split, regions) in annotated.items():
             parents[pid] = {
                 "scheme": "vdj",
                 "completeFeatureName": "VDJRegion",
                 "regions": regions,
             }
             if args.assembling_feature:
-                length = int(split.get("length", regions[-1]["end"]))
-                apply_assembling_feature(f"parent '{pid}'", parents[pid], length,
+                apply_assembling_feature(f"parent '{pid}'", parents[pid], int(split["length"]),
                                          args.assembling_feature, expected_names(args))
 
     with open(args.out, "w", encoding="utf-8") as fh:
@@ -538,7 +599,9 @@ def main():
     p_asm = sub.add_parser("assemble", help="compiled library + splits -> mitool overlay JSON")
     p_asm.add_argument("--library", required=True)
     p_asm.add_argument("--splits", required=True)
-    p_asm.add_argument("--out", required=True)
+    p_out = p_asm.add_mutually_exclusive_group(required=True)
+    p_out.add_argument("--out", help="the overlay; stops if a parent cannot be annotated")
+    p_out.add_argument("--report", help="only list the parents that cannot be annotated, as JSON")
     p_asm.add_argument("--scheme", help="scFv region scheme; pass through non-auto regions")
     p_asm.add_argument("--assembling-feature", dest="assembling_feature",
                        help="a FIRST:LAST preset or MiXCR-syntax pieces; what it does not cover is imputed "

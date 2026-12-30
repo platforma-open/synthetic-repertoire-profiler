@@ -7,6 +7,7 @@ import {
   DEFAULT_TAG_PATTERN_PAIRED,
   DEFAULT_TAG_PATTERN_SINGLE,
   isDefaultTagPattern,
+  parentFastaIssue,
   parsePattern,
   patternUmiSpec,
   plRefKey,
@@ -37,6 +38,7 @@ import {
 } from "@platforma-sdk/ui-vue";
 import { computed, watch } from "vue";
 import { useApp } from "./app";
+import ParentCheckNote from "./ParentCheckNote.vue";
 import { findHeader, parseKnownTsv } from "./parseKnownTsv";
 import RegionSchemeEditor from "./RegionSchemeEditor.vue";
 
@@ -294,6 +296,7 @@ function onSelectInput(ref: InputRef | undefined) {
     placeholder=">parentA
 ACGTACGT..."
     :rows="8"
+    :error="parentFastaIssue(app.model.data.parentSequence)"
   >
     <template #tooltip>
       Paste one or more parent nucleotide sequences in FASTA format. Each header becomes the parent
@@ -321,11 +324,14 @@ ACGTACGT..."
     <PlTooltip class="info" position="top">
       <template #tooltip>
         Finds the FR and CDR regions of each parent for you, by comparing it to germline V genes.
-        Use it when your parents are antibody or TCR V-domains, in frame. If a parent's CDR3 cannot
-        be found, the run stops with a message — turn this off and enter the regions by hand.
+        Use it when your parents are antibody or TCR V-domains, in frame. The parents are checked
+        before the run, and Run stays off while a parent's regions cannot be found — correct it, or
+        turn this off and enter the regions by hand.
       </template>
     </PlTooltip>
   </PlCheckbox>
+
+  <ParentCheckNote />
 
   <PlDropdown
     v-if="isWholeDatasetVdjAutoDetect"

@@ -1,0 +1,22 @@
+// Which parents VDJ auto-detect cannot annotate, found before the run. The same inference as
+// vdj-auto-regions, but a failing parent is a line in the report, not an error.
+
+self := import("@platforma-sdk/workflow-tengo:tpl")
+vdjRegions := import(":vdj-regions")
+
+// The inference is returned only for the prerun to hold: the run then skips it.
+self.defineOutputs("report", "referenceLibrary", "splits")
+
+self.body(func(inputs) {
+	inferred := vdjRegions.infer(inputs.parentFastaStr, inputs.parentFile, inputs.scheme)
+	return {
+		report: vdjRegions.assembleBuilder(inferred, inputs.scheme).
+			name("vdj-region-tools check parents").
+			arg("--report").arg("report.json").
+			saveFileContent("report.json").
+			run().
+			getFileContent("report.json"),
+		referenceLibrary: inferred.referenceLibrary,
+		splits: inferred.splits
+	}
+})

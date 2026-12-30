@@ -4,6 +4,6 @@ export default defineConfig({
   test: {
     watch: false,
     testTimeout: 30000,
-    include: ["src/assembling-feature.test.ts"],
+    include: ["src/assembling-feature.test.ts", "src/parent-check.test.ts"],
   },
 });

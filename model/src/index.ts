@@ -37,7 +37,7 @@ import {
   customAssemblingFeatureError,
   requestedAssemblingFeature,
 } from "./assemblingFeature";
-import { parseParentFasta } from "./parentFasta";
+import { parentFastaIssue, parseParentFasta } from "./parentFasta";
 import { applyParams, dataFromParams, templateParams, UMI_DEFAULTS } from "./params";
 import {
   DEFAULT_TAG_PATTERN_PAIRED,
@@ -54,7 +54,7 @@ export {
   patternUmiSpec,
 } from "./pattern";
 export type { LengthRange, PatternHalf, PatternParts, UmiSpec } from "./pattern";
-export { parseParentFasta } from "./parentFasta";
+export { parentFastaIssue, parseParentFasta } from "./parentFasta";
 export { alignmentBarParts } from "./alignmentBar";
 export {
   assemblingFeaturePieces,
@@ -462,6 +462,95 @@ export function buildParentRegionsJson(
   return Object.keys(parents).length === 0 ? undefined : JSON.stringify({ version: 1, parents });
 }
 
+/** A parent, or one domain of it, that VDJ auto-detect cannot annotate. Without a parent id the
+ *  message is about the FASTA itself. */
+export type ParentFailure = { parentId?: string; domain?: string; message: string };
+
+/** The result of a parent check. `key` names the parents and domains it is about. */
+export type ParentCheck = { key: string; failures: ParentFailure[] };
+
+/** What the prerun needs to check the parents. An uploaded FASTA is the prerun's own import. */
+export type ParentCheckRequest = {
+  key: string;
+  parentSequence?: string;
+  autoRegionScheme?: string;
+};
+
+type ParentCheckSettings = Pick<
+  BlockData,
+  | "parentInputMode"
+  | "parentSequence"
+  | "parentFileHandle"
+  | "vdjAutoDetect"
+  | "parentRegions"
+  | "parentCheck"
+  | "parentCheckAwaited"
+>;
+
+/** The parent check the current settings need, or undefined: VDJ auto-detect is off, or the
+ *  settings have an error that `.args(...)` reports already. */
+export function parentCheckRequest(data: ParentCheckSettings): ParentCheckRequest | undefined {
+  const pasted = data.parentInputMode === "fastaSequence" ? pastedParents(data) : undefined;
+  const parents = pasted ?? data.parentFileHandle;
+  if (!parents || parentFastaIssue(pasted) !== undefined) return undefined;
+  let autoRegionScheme: string | undefined;
+  if (!data.vdjAutoDetect) {
+    try {
+      const regions = expandScfvConfigs(data.parentRegions, pastedParentSequences(data));
+      if (hasAutoDetectRegion(regions))
+        autoRegionScheme = buildParentRegionsJson(regions, pastedParentLengths(data));
+    } catch {
+      // A throw here would also stop the prerun from uploading files.
+      return undefined;
+    }
+    if (autoRegionScheme === undefined) return undefined;
+  }
+  return {
+    key: JSON.stringify([parents, autoRegionScheme ?? null]),
+    parentSequence: pasted,
+    autoRegionScheme,
+  };
+}
+
+/** The parents known to fail VDJ auto-detect under the current settings. Empty while the check
+ *  has not answered for them. */
+export function parentCheckFailures(data: ParentCheckSettings): ParentFailure[] {
+  if (data.parentCheck === undefined) return [];
+  return data.parentCheck.key === parentCheckRequest(data)?.key ? data.parentCheck.failures : [];
+}
+
+/** True while an open window waits for the check of the current parents. */
+export function isParentCheckPending(data: ParentCheckSettings): boolean {
+  const awaited = data.parentCheckAwaited;
+  return (
+    awaited !== undefined &&
+    awaited !== data.parentCheck?.key &&
+    awaited === parentCheckRequest(data)?.key
+  );
+}
+
+const MAX_NAMED_FAILURES = 3;
+
+/** What to tell the user about the parents that fail the check, or undefined when none is known
+ *  to. Names are quoted: a parent can be called anything, also a common word. */
+export function parentCheckIssue(data: ParentCheckSettings): string | undefined {
+  const failures = parentCheckFailures(data);
+  if (failures.length === 0) return undefined;
+  const named = failures.slice(0, MAX_NAMED_FAILURES).map(({ parentId, domain, message }) => {
+    const where = parentId === undefined ? "FASTA" : `"${parentId}"`;
+    return `${where}${domain === undefined ? "" : `, ${domain}`}: ${message}.`;
+  });
+  const more = failures.length - named.length;
+  return [
+    failures.length === 1
+      ? "There is a problem with a parent sequence."
+      : "There are problems with the parent sequences.",
+    ...named,
+    ...(more > 0 ? [`And ${more} more.`] : []),
+    "Correct the sequences, or set their VDJ regions manually.",
+  ].join(" ");
+}
+
 /** Unified, UI-editable block state (V3 data model). The `.args(...)` lambda
  *  projects this to the workflow-facing args; view-only fields stay here. */
 export type BlockData = {
@@ -485,6 +574,16 @@ export type BlockData = {
   parentInputMode: ParentInputMode;
   parentSequence?: string; // fastaSequence: pasted FASTA
   parentFileHandle?: ImportFileHandle; // fastaFile: uploaded FASTA
+
+  // The last result of the prerun's parent check, copied here by the UI because the Run gate
+  // reads only data. It counts only while its key matches the current settings
+  // (parentCheckFailures). Absent = not checked, which does not block the run. Never in args.
+  parentCheck?: ParentCheck;
+  // The key of the parents an open window waits for the check of: Run is held only then
+  // (isParentCheckPending). A block no window has opened has no mark and runs unchecked, because
+  // nothing would copy the result for it. If the window closes before the result comes, Run stays
+  // held until the block is opened again. Never in args.
+  parentCheckAwaited?: string;
 
   // Optional per-parent region schemes (FR/CDR or custom), keyed by parent id.
   // Empty/absent = no regions (today's behaviour). Projected to the
@@ -1114,6 +1213,19 @@ export function assemblingFeatureIssue(data: AssemblingFeatureSettings): string 
   }
 }
 
+/** The pasted FASTA as every step reads it. mitool fails on a blank first line. */
+function pastedParents(data: Pick<BlockData, "parentSequence">): string {
+  return (data.parentSequence ?? "").trimStart();
+}
+
+/** Parent sequences by id from a pasted FASTA; empty for an uploaded file. */
+function pastedParentSequences(
+  data: Pick<BlockData, "parentInputMode" | "parentSequence">,
+): Map<string, string> {
+  if (data.parentInputMode !== "fastaSequence") return new Map();
+  return new Map(parseParentFasta(data.parentSequence).map((p) => [p.id, p.sequence]));
+}
+
 /** Parent lengths from a pasted FASTA; undefined for an uploaded file, which is read at run time. */
 function pastedParentLengths(
   data: Pick<BlockData, "parentInputMode" | "parentSequence">,
@@ -1318,6 +1430,18 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       ?.getFileHandle(),
   )
 
+  // The prerun's parent check. Its key says which settings it is about: right after a change this
+  // is still the answer for the previous ones.
+  .output("parentCheck", (ctx): ParentCheck | undefined => {
+    const read = <T>(field: string) =>
+      ctx.prerun
+        ?.resolve({ field, assertFieldType: "Input", allowPermanentAbsence: true })
+        ?.getDataAsJsonOrUndefined<T>();
+    const key = read<string>("parentCheckKey");
+    const report = read<{ failures: ParentFailure[] }>("parentCheck");
+    return key === undefined || report === undefined ? undefined : { key, ...report };
+  })
+
   // Known-set file handles (content-readable) for the UI's column-mapping
   // discovery. The prerun exports the imported file; the UI reads its bytes via
   // ReactiveFileContent (remote files) — local files are read straight off disk.
@@ -1520,6 +1644,8 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     if (data.parentInputMode === "fastaSequence") {
       if (!data.parentSequence || data.parentSequence.trim() === "")
         throw new Error("At least one parent sequence is required (paste FASTA).");
+      const fastaIssue = parentFastaIssue(data.parentSequence);
+      if (fastaIssue) throw new Error(fastaIssue);
     } else {
       if (!data.parentFileHandle) throw new Error("Upload a parent FASTA file.");
     }
@@ -1673,11 +1799,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     // Parent sequences (pasted FASTA only; an uploaded file is read at run time). The scFv
     // scheme needs them to locate its linker, and they also give the parent lengths that
     // bound the region offsets.
-    const parentSeqs = new Map(
-      data.parentInputMode === "fastaSequence"
-        ? parseParentFasta(data.parentSequence).map((p) => [p.id, p.sequence])
-        : [],
-    );
+    const parentSeqs = pastedParentSequences(data);
     const parentLengths = pastedParentLengths(data);
     // The scFv scheme is sugar: expand it into the equivalent auto-detect config (heavy +
     // ignored linker + light, each germline-detected) and run everything else unchanged.
@@ -1756,7 +1878,7 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
       minUmiQuality: umi ? data.minUmiQuality : undefined,
       parentInputMode: data.parentInputMode,
       // Suppress the inactive mode's field so the staleness gate ignores it.
-      parentSequence: data.parentInputMode === "fastaSequence" ? data.parentSequence : undefined,
+      parentSequence: data.parentInputMode === "fastaSequence" ? pastedParents(data) : undefined,
       parentFileHandle: data.parentInputMode === "fastaFile" ? data.parentFileHandle : undefined,
       // The overlay mitool reads directly. Suppressed when the workflow builds it: both
       // whole-dataset vdjAutoDetect and per-domain scFv auto-detect produce it at run time.
@@ -1829,12 +1951,22 @@ export const platforma = BlockModelV3.create({ dataModel, kind })
     };
   })
 
+  // VDJ auto-detect would stop the run on these parents.
+  .argsIssues(({ data }) => {
+    const message = isParentCheckPending(data)
+      ? "Checking the parent sequences"
+      : parentCheckIssue(data);
+    return message === undefined ? [] : [{ severity: "error", message }];
+  })
+
   // Drives uploads independently of the main Run, so the import handles finalize
   // during staging — keeps a file-upload run from going "modified" afterwards.
+  // Also asks for the parent check, so its result is there before Run.
   .prerunArgs((data) => ({
     parentFileHandle: data.parentInputMode === "fastaFile" ? data.parentFileHandle : undefined,
     knownNtFileHandle: data.knownNtFileHandle,
     knownAaFileHandle: data.knownAaFileHandle,
+    parentCheck: parentCheckRequest(data),
   }))
 
   .templateParams(templateParams)

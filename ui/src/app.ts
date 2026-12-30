@@ -1,4 +1,7 @@
-import { platforma } from "@platforma-open/milaboratories.synthetic-repertoire-profiler.model";
+import {
+  parentCheckRequest,
+  platforma,
+} from "@platforma-open/milaboratories.synthetic-repertoire-profiler.model";
 import { defineAppV3 } from "@platforma-sdk/ui-vue";
 import { computed, watch } from "vue";
 import KnownVariantsAaPage from "./KnownVariantsAaPage.vue";
@@ -10,6 +13,7 @@ import StateHeatmapPage from "./StateHeatmapPage.vue";
 
 export const sdkPlugin = defineAppV3(platforma, (app) => {
   syncSubtitleLabel(app.model);
+  syncParentCheck(app.model);
 
   return {
     routes: {
@@ -46,6 +50,39 @@ function syncSubtitleLabel(model: AppModel) {
     [subtitleLabel, () => model.data.subtitleLabel],
     ([label, stored]) => {
       if (label !== undefined && label !== stored) model.data.subtitleLabel = label;
+    },
+    { immediate: true },
+  );
+}
+
+/**
+ * Copies the prerun's parent check into data, where the Run gate reads it, and until it arrives
+ * marks it as awaited, which holds Run. A check that failed is not awaited: the run then reports
+ * the error itself. Every value follows from the outputs and the settings, so all open windows
+ * write the same. None reaches args or the prerun args, so this cannot start another check.
+ */
+function syncParentCheck(model: AppModel) {
+  watch(
+    () => {
+      const key = parentCheckRequest(model.data)?.key;
+      const found = model.outputs.parentCheck;
+      const { parentCheck, prerunFileImports } = model.outputErrors;
+      return {
+        key,
+        // As text: the SDK patches outputs in place.
+        found: key !== undefined && found?.key === key ? JSON.stringify(found) : undefined,
+        failed: parentCheck !== undefined || prerunFileImports !== undefined,
+      };
+    },
+    ({ key, found, failed }) => {
+      if (key === undefined) return;
+      const { data } = model;
+      if (found !== undefined) {
+        if (JSON.stringify(data.parentCheck) !== found) data.parentCheck = JSON.parse(found);
+        return;
+      }
+      const awaited = failed ? undefined : key;
+      if (data.parentCheckAwaited !== awaited) data.parentCheckAwaited = awaited;
     },
     { immediate: true },
   );

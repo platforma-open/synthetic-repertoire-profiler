@@ -1,6 +1,6 @@
 # Block Tests
 
-End-to-end runs of the block on a live backend. There are two suites, and neither is part of
+End-to-end runs of the block on a live backend. There are three suites, and none is part of
 `pnpm test` or CI:
 
 - **Golden tests** (`src/golden.test.ts`, `pnpm test:golden`, about 30 minutes). Each scenario
@@ -11,6 +11,9 @@ End-to-end runs of the block on a live backend. There are two suites, and neithe
   minutes). Each case in `src/cases.ts` states its expected reads, variants and columns, so these
   check what the results mean. They cover the general case (a whole V-domain, germline auto-detect)
   and every way the assembling feature changes a run.
+- **Parent check test** (`src/parent-check.test.ts`, also `pnpm test:e2e`, about 5 minutes). Checks
+  which parents the prerun reports as impossible to annotate, and that a reported parent blocks the
+  run.
 
 ## Run
 

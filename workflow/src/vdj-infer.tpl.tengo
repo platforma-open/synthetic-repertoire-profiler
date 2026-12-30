@@ -1,0 +1,145 @@
+// The germline inference of the parents' FR/CDR borders:
+//
+//   split (python)   parents.fa (+scheme)  -> vGenes.fasta / jGenes.fasta + splits.json
+//                                             (each domain cut at mid-CDR3)
+//   repseqio         fromFasta V / J -> merge -> inferPoints V(150) / J(20) -> compile
+//                                          -> referenceLibrary.json (with anchor points)
+//
+// Neither step fails on a parent that cannot be annotated: the split records it in splits.json, and
+// repseqio leaves its anchor points out. `assemble`, which reads both files, reports or stops.
+//
+// The parents come as pasted text (parentFastaStr) or as a file (parentFile). `scheme` marks the
+// domains to annotate; without it each whole parent is one V-domain.
+//
+// Chain is a fixed placeholder (`IGH`, taxon 1111): repseqio inferPoints aligns
+// against the whole built-in reference regardless of chain (finding F1), so the
+// tag never restricts inference.
+
+self := import("@platforma-sdk/workflow-tengo:tpl")
+exec := import("@platforma-sdk/workflow-tengo:exec")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+
+repseqioSw := assets.importSoftware("@platforma-open/milaboratories.software-repseqio:main")
+vdjToolsSw := assets.importSoftware("@platforma-open/milaboratories.synthetic-repertoire-profiler.vdj-region-tools:main")
+
+self.defineOutputs("referenceLibrary", "splits")
+
+self.body(func(inputs) {
+	// 1) Split each V-domain at mid-CDR3 into a V-half and a J-half; record the
+	//    split offset per domain (splits.json).
+	splitBuilder := exec.builder().
+		name("vdj-region-tools split").
+		software(vdjToolsSw).
+		arg("split").
+		arg("--input").arg("parents.fa").
+		arg("--v-out").arg("vGenes.fasta").
+		arg("--j-out").arg("jGenes.fasta").
+		arg("--splits-out").arg("splits.json").
+		saveFile("vGenes.fasta").
+		saveFile("jGenes.fasta").
+		saveFile("splits.json").
+		printErrStreamToStdout().
+		cpu(1).mem("2GiB")
+	if !is_undefined(inputs.parentFastaStr) {
+		splitBuilder = splitBuilder.writeFile("parents.fa", inputs.parentFastaStr)
+	} else {
+		splitBuilder = splitBuilder.addFile("parents.fa", inputs.parentFile)
+	}
+	if !is_undefined(inputs.scheme) {
+		splitBuilder = splitBuilder.writeFile("scheme.json", inputs.scheme).arg("--scheme").arg("scheme.json")
+	}
+	splitRes := splitBuilder.run()
+	vGenesFasta := splitRes.getFile("vGenes.fasta")
+	jGenesFasta := splitRes.getFile("jGenes.fasta")
+	splitsJson := splitRes.getFile("splits.json")
+
+	// 2) repseqio: build the reference library and infer anchor points.
+	vFromFasta := exec.builder().
+		name("repseqio fromFasta V").
+		software(repseqioSw).
+		arg("fromFasta").
+		arg("--chain").arg("IGH").
+		arg("--gene-type").arg("V").
+		arg("--species-name").arg("custom").
+		arg("--taxon-id").arg("1111").
+		arg("--gene-feature").arg("VRegion").
+		arg("--name-index").arg("0").
+		addFile("vGenes.fasta", vGenesFasta).
+		arg("vGenes.fasta").
+		arg("vGenes.json").saveFile("vGenes.json").
+		cpu(1).mem("4GiB").run()
+
+	jFromFasta := exec.builder().
+		name("repseqio fromFasta J").
+		software(repseqioSw).
+		arg("fromFasta").
+		arg("--chain").arg("IGH").
+		arg("--gene-type").arg("J").
+		arg("--species-name").arg("custom").
+		arg("--taxon-id").arg("1111").
+		arg("--gene-feature").arg("JRegion").
+		arg("--name-index").arg("0").
+		addFile("jGenes.fasta", jGenesFasta).
+		arg("jGenes.fasta").
+		arg("jGenes.json").saveFile("jGenes.json").
+		cpu(1).mem("4GiB").run()
+
+	mergeRes := exec.builder().
+		name("repseqio merge").
+		software(repseqioSw).
+		arg("merge").
+		addFile("vGenes.json", vFromFasta.getFile("vGenes.json")).
+		addFile("jGenes.json", jFromFasta.getFile("jGenes.json")).
+		arg("vGenes.json").
+		arg("jGenes.json").
+		arg("library.json").saveFile("library.json").
+		cpu(1).mem("4GiB").run()
+
+	inferVRes := exec.builder().
+		name("repseqio inferPoints V").
+		software(repseqioSw).
+		arg("inferPoints").
+		arg("--gene-feature").arg("VRegion").
+		arg("--min-score").arg("150").
+		arg("--force").
+		addFile("library.json", mergeRes.getFile("library.json")).
+		arg("library.json").
+		arg("library.v.json").saveFile("library.v.json").
+		addFile("vGenes.fasta", vGenesFasta).
+		cpu(1).mem("4GiB").run()
+
+	// The J half runs from mid-CDR3 to the end of the parent, so it is short -- around 14
+	// residues. Its alignment score scales with that length, and 30 sat right on top of the
+	// borderline cases: a kappa VL scored just under it and was rejected, leaving FR4Begin unplaced and the
+	// whole parent unannotatable. 20 keeps the V step's ratio (150 over a ~95-residue V is
+	// about 1.6 per residue; 20 over 14 is about 1.4) instead of demanding 2.1 per residue.
+	inferJRes := exec.builder().
+		name("repseqio inferPoints J").
+		software(repseqioSw).
+		arg("inferPoints").
+		arg("--gene-feature").arg("JRegion").
+		arg("--min-score").arg("20").
+		arg("--force").
+		addFile("library.json", inferVRes.getFile("library.v.json")).
+		arg("library.json").
+		arg("library.vj.json").saveFile("library.vj.json").
+		addFile("jGenes.fasta", jGenesFasta).
+		cpu(1).mem("4GiB").run()
+
+	compileRes := exec.builder().
+		name("repseqio compile").
+		software(repseqioSw).
+		arg("compile").
+		arg("--force").
+		addFile("library.json", inferJRes.getFile("library.vj.json")).
+		arg("library.json").
+		arg("referenceLibrary.json").saveFile("referenceLibrary.json").
+		addFile("vGenes.fasta", vGenesFasta).
+		addFile("jGenes.fasta", jGenesFasta).
+		cpu(1).mem("4GiB").run()
+
+	return {
+		referenceLibrary: compileRes.getFile("referenceLibrary.json"),
+		splits: splitsJson
+	}
+})
