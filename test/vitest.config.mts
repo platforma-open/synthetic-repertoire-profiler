@@ -6,6 +6,11 @@ export default defineConfig({
   test: {
     watch: false,
     testTimeout: 30000,
-    exclude: [...configDefaults.exclude, "src/golden.test.ts", "src/assembling-feature.test.ts"],
+    exclude: [
+      ...configDefaults.exclude,
+      "src/golden.test.ts",
+      "src/assembling-feature.test.ts",
+      "src/parent-check.test.ts",
+    ],
   },
 });

@@ -4,11 +4,18 @@
 // staging, BEFORE the main run captures its prodArgs — so the block does not flip
 // to "modified" right after a run that uploaded a file.
 //
+// Also checks, before Run, that VDJ auto-detect can annotate the parents.
+//
 // The model's active `prerunFileImports` output calls getImportProgress() on each
 // handle here, which is what actually starts the transfer.
 
 wf := import("@platforma-sdk/workflow-tengo:workflow")
 file := import("@platforma-sdk/workflow-tengo:file")
+render := import("@platforma-sdk/workflow-tengo:render")
+smart := import("@platforma-sdk/workflow-tengo:smart")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+
+vdjParentCheckTpl := assets.importTemplate(":vdj-parent-check")
 
 wf.body(func(args) {
 	fileImports := {}
@@ -40,6 +47,22 @@ wf.body(func(args) {
 	}
 	if !is_undefined(knownAaImp) {
 		outputs.knownAaFile = file.exportFile(knownAaImp.file)
+	}
+
+	// `parentCheckKey` says which parents the report is about: nothing exposes the args a prerun was
+	// rendered with, and the settings may have changed since.
+	check := args.parentCheck
+	if !is_undefined(check) {
+		checkRun := render.create(vdjParentCheckTpl, {
+			parentFastaStr: check.parentSequence,
+			parentFile: is_undefined(parentImp) ? undefined : parentImp.file,
+			scheme: check.autoRegionScheme
+		})
+		outputs.parentCheck = checkRun.output("report")
+		outputs.parentCheckKey = smart.createJsonResource(check.key)
+		// Read by nobody: while these results exist, the run does not infer them again.
+		outputs.parentCheckLibrary = checkRun.output("referenceLibrary")
+		outputs.parentCheckSplits = checkRun.output("splits")
 	}
 
 	return {

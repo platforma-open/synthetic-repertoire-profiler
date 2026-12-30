@@ -1,0 +1,44 @@
+// Steps shared by the run (vdj-auto-regions) and by the check before it (vdj-parent-check), so that
+// the two cannot disagree on which parents can be annotated.
+
+exec := import("@platforma-sdk/workflow-tengo:exec")
+assets := import("@platforma-sdk/workflow-tengo:assets")
+render := import("@platforma-sdk/workflow-tengo:render")
+
+inferTpl := assets.importTemplate(":vdj-infer")
+vdjToolsSw := assets.importSoftware("@platforma-open/milaboratories.synthetic-repertoire-profiler.vdj-region-tools:main")
+
+// Germline inference (vdj-infer). `scheme` is absent when each whole parent is one V-domain.
+infer := func(parentFastaStr, parentFile, scheme) {
+	run := render.create(inferTpl, {
+		parentFastaStr: parentFastaStr,
+		parentFile: parentFile,
+		scheme: scheme
+	})
+	return {
+		referenceLibrary: run.output("referenceLibrary"),
+		splits: run.output("splits")
+	}
+}
+
+// The `assemble` command on the inference results, without its output arguments.
+assembleBuilder := func(inferred, scheme) {
+	builder := exec.builder().
+		software(vdjToolsSw).
+		arg("assemble").
+		arg("--library").arg("referenceLibrary.json").
+		arg("--splits").arg("splits.json").
+		addFile("referenceLibrary.json", inferred.referenceLibrary).
+		addFile("splits.json", inferred.splits).
+		printErrStreamToStdout().
+		cpu(1).mem("2GiB")
+	if !is_undefined(scheme) {
+		builder = builder.writeFile("scheme.json", scheme).arg("--scheme").arg("scheme.json")
+	}
+	return builder
+}
+
+export {
+	infer: infer,
+	assembleBuilder: assembleBuilder
+}

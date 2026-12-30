@@ -18,6 +18,7 @@ import { computed, ref, watch } from "vue";
 import type { AlignReport, ParseReport } from "./alignmentChartSettings";
 import { getAlignmentChartSettings } from "./alignmentChartSettings";
 import { useApp } from "./app";
+import ParentCheckNote from "./ParentCheckNote.vue";
 import { pipelineStatus } from "./stepProgress";
 import SampleReportPanel from "./SampleReportPanel.vue";
 import SettingsPanel from "./SettingsPanel.vue";
@@ -173,6 +174,8 @@ const { gridOptions } = useAgGridOptions<SampleRow>(() => ({
         </template>
       </PlBtnGhost>
     </template>
+
+    <ParentCheckNote />
 
     <div :style="{ flex: 1 }">
       <AgGridVue :style="{ height: '100%' }" v-bind="gridOptions as {}" />

@@ -27,19 +27,19 @@ LINK = nt("WWW")  # 9 nt
 
 
 def test_split_domain_cuts_at_mid_cdr3():
-    v, j, off = main.split_domain("d", VDOM)
+    v, j, off = main.split_domain(VDOM)
     assert off == 264, off
     assert v + j == VDOM.replace("N", "A")
     assert len(v) == off
 
 
-def test_split_domain_missing_motif_exits():
+def test_split_domain_missing_motif_raises():
     try:
-        main.split_domain("d", nt("A" * 90))
-    except SystemExit as e:
-        assert e.code == 1
+        main.split_domain(nt("A" * 90))
+    except main.AnnotationError as e:
+        assert "no CDR3" in str(e), e
         return
-    raise AssertionError("expected SystemExit on a missing CDR3 motif")
+    raise AssertionError("expected AnnotationError on a missing CDR3 motif")
 
 
 def v_anchors():
@@ -52,7 +52,7 @@ def j_anchors():
 
 
 def test_domain_regions_shifts_into_parent_frame():
-    regions = main.domain_regions("d", v_anchors(), j_anchors(), 264, 291)
+    regions = main.domain_regions(v_anchors(), j_anchors(), 264, 291)
     names = [r["name"] for r in regions]
     assert names == ["FR1", "CDR1", "FR2", "CDR2", "FR3", "CDR3", "FR4"], names
     assert regions[0] == {"name": "FR1", "begin": 291, "end": 321}
@@ -61,14 +61,14 @@ def test_domain_regions_shifts_into_parent_frame():
     assert regions[6] == {"name": "FR4", "begin": 291 + 270, "end": 291 + 282}
 
 
-def test_domain_regions_unplaced_anchor_exits():
+def test_domain_regions_unplaced_anchor_raises():
     bad = dict(v_anchors(), CDR3Begin=-1)  # inferPoints leaves -1 when unsure
     try:
-        main.domain_regions("d", bad, j_anchors(), 264, 0)
-    except SystemExit as e:
-        assert e.code == 1
+        main.domain_regions(bad, j_anchors(), 264, 0)
+    except main.AnnotationError as e:
+        assert "not similar" in str(e), e
         return
-    raise AssertionError("expected SystemExit on an unplaced anchor")
+    raise AssertionError("expected AnnotationError on an unplaced anchor")
 
 
 def write(path, text):
@@ -88,7 +88,7 @@ def run_scheme_roundtrip(tmp):
     main.cmd_split(SimpleNamespace(
         input=f"{tmp}/parents.fa", v_out=f"{tmp}/v.fa", j_out=f"{tmp}/j.fa",
         splits_out=f"{tmp}/splits.json", scheme=f"{tmp}/scheme.json"))
-    splits = json.load(open(f"{tmp}/splits.json"))
+    splits = json.load(open(f"{tmp}/splits.json"))["domains"]
     assert {s["domain"] for s in splits.values()} == {"VH", "VL"}, splits
 
     # Hand-build the compiled library the assemble step would read.
@@ -100,7 +100,7 @@ def run_scheme_roundtrip(tmp):
     write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
     main.cmd_assemble(SimpleNamespace(
         library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json",
-        out=f"{tmp}/overlay.json", scheme=f"{tmp}/scheme.json", assembling_feature=None))
+        out=f"{tmp}/overlay.json", report=None, scheme=f"{tmp}/scheme.json", assembling_feature=None))
     return json.load(open(f"{tmp}/overlay.json"))
 
 
@@ -151,7 +151,7 @@ def test_mixed_run_preserves_manual_parent():
         main.cmd_split(SimpleNamespace(
             input=f"{tmp}/parents.fa", v_out=f"{tmp}/v.fa", j_out=f"{tmp}/j.fa",
             splits_out=f"{tmp}/splits.json", scheme=f"{tmp}/scheme.json"))
-        splits = json.load(open(f"{tmp}/splits.json"))
+        splits = json.load(open(f"{tmp}/splits.json"))["domains"]
         keys = {s["domain"]: k for k, s in splits.items()}
         genes = []
         for dom in ("VH", "VL"):
@@ -160,7 +160,7 @@ def test_mixed_run_preserves_manual_parent():
         write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
         main.cmd_assemble(SimpleNamespace(
             library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json",
-            out=f"{tmp}/overlay.json", scheme=f"{tmp}/scheme.json", assembling_feature=None))
+            out=f"{tmp}/overlay.json", report=None, scheme=f"{tmp}/scheme.json", assembling_feature=None))
         p2 = json.load(open(f"{tmp}/overlay.json"))["parents"]["P2"]
     assert p2["completeFeatureName"] == "VDJRegion", p2
     fr1 = next(r for r in p2["regions"] if r["name"] == "FR1")
@@ -173,18 +173,114 @@ def test_no_scheme_keeps_whole_parent():
         main.cmd_split(SimpleNamespace(
             input=f"{tmp}/parents.fa", v_out=f"{tmp}/v.fa", j_out=f"{tmp}/j.fa",
             splits_out=f"{tmp}/splits.json", scheme=None))
-        splits = json.load(open(f"{tmp}/splits.json"))
-        assert list(splits.keys()) == ["P1"], splits
-        genes = [{"name": "P1_Vgene", "anchorPoints": v_anchors()},
-                 {"name": "P1_Jgene", "anchorPoints": j_anchors()}]
+        splits = json.load(open(f"{tmp}/splits.json"))["domains"]
+        assert [s["pid"] for s in splits.values()] == ["P1"], splits
+        genes = [{"name": "g0_Vgene", "anchorPoints": v_anchors()},
+                 {"name": "g0_Jgene", "anchorPoints": j_anchors()}]
         write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
         main.cmd_assemble(SimpleNamespace(
             library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json",
-            out=f"{tmp}/overlay.json", scheme=None, assembling_feature=None))
+            out=f"{tmp}/overlay.json", report=None, scheme=None, assembling_feature=None))
         p = json.load(open(f"{tmp}/overlay.json"))["parents"]["P1"]
     assert p["scheme"] == "vdj", p
     assert p["completeFeatureName"] == "VDJRegion", p
     assert [r["name"] for r in p["regions"]] == main.VDJ_REGIONS_NAMES, p
+
+
+def annotate(tmp, fasta, v=None, scheme=None, report=False):
+    """Runs split and assemble on [fasta]. Every domain gets the hand-built anchors, with the V
+    anchors of gene n taken from v[n] when given. Returns the overlay's parents, or the failures."""
+    write(f"{tmp}/parents.fa", fasta)
+    if scheme:
+        write(f"{tmp}/scheme.json", json.dumps({"version": 1, "parents": scheme}))
+    scheme_path = f"{tmp}/scheme.json" if scheme else None
+    main.cmd_split(SimpleNamespace(
+        input=f"{tmp}/parents.fa", v_out=f"{tmp}/v.fa", j_out=f"{tmp}/j.fa",
+        splits_out=f"{tmp}/splits.json", scheme=scheme_path))
+    genes = []
+    for n, key in enumerate(json.load(open(f"{tmp}/splits.json"))["domains"]):
+        genes.append({"name": f"{key}_Vgene", "anchorPoints": (v or {}).get(n, v_anchors())})
+        genes.append({"name": f"{key}_Jgene", "anchorPoints": j_anchors()})
+    write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
+    main.cmd_assemble(SimpleNamespace(
+        library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json", scheme=scheme_path,
+        out=None if report else f"{tmp}/overlay.json",
+        report=f"{tmp}/report.json" if report else None, assembling_feature=None))
+    if report:
+        return json.load(open(f"{tmp}/report.json"))["failures"]
+    return json.load(open(f"{tmp}/overlay.json"))["parents"]
+
+
+def report_of(fasta, **kw):
+    with tempfile.TemporaryDirectory() as tmp:
+        return annotate(tmp, fasta, report=True, **kw)
+
+
+def test_report_is_empty_for_good_parents():
+    assert report_of(f">P1\n{VDOM}\n>P2\n{VDOM}\n") == []
+
+
+def test_report_names_every_failing_parent_once():
+    unplaced = dict(v_anchors(), CDR1Begin=-1)
+    failures = report_of(
+        f">good\n{VDOM}\n>nomotif\n{nt('A' * 90)}\n>far\n{VDOM}\n", v={1: unplaced})
+    by_id = {f["parentId"]: f["message"] for f in failures}
+    assert len(failures) == 2 and set(by_id) == {"nomotif", "far"}, failures
+    assert "no CDR3" in by_id["nomotif"], failures
+    assert "not similar" in by_id["far"], failures
+
+
+def test_report_names_the_failing_domain():
+    scheme = {"P1": {"scheme": "custom", "regions": [
+        {"name": "VH", "begin": 0, "end": 282, "autoDetect": True},
+        {"name": "VL", "begin": 282, "end": 552, "autoDetect": True}]}}
+    failures = report_of(f">P1\n{VDOM}{nt('A' * 90)}\n", scheme=scheme)
+    assert [(f["parentId"], f["domain"]) for f in failures] == [("P1", "VL")], failures
+
+
+def test_report_names_unreadable_parents():
+    failures = report_of(f">dup\n{VDOM}\n>dup\n{VDOM}\n>dup\n{VDOM}\n>empty\n>\n{VDOM}\n>prot\nEVQL\n")
+    messages = {f.get("parentId"): f["message"] for f in failures}
+    assert len(failures) == 4, failures
+    assert "more than once" in messages["dup"], failures
+    assert "empty" in messages["empty"], failures
+    assert "no name" in messages[None], failures
+    assert "E, L, Q" in messages["prot"], failures
+
+
+def test_report_says_when_the_fasta_has_no_parents():
+    failures = report_of(f"{VDOM}\n")
+    assert len(failures) == 1 and "parentId" not in failures[0], failures
+
+
+def test_report_accepts_ambiguity_codes_and_lowercase():
+    assert report_of(f">P1\nNNK{VDOM[3:].lower()}\n") == []
+
+
+def test_scheme_parent_missing_from_fasta_is_reported():
+    scheme = {"P9": {"scheme": "custom", "regions": [
+        {"name": "VH", "begin": 0, "end": 282, "autoDetect": True},
+        {"name": "VL", "begin": 282, "end": 564, "autoDetect": True}]}}
+    failures = report_of(f">P1\n{VDOM}\n", scheme=scheme)
+    assert [f["parentId"] for f in failures] == ["P9"], failures
+
+
+def test_without_report_a_failing_parent_stops_the_run():
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            annotate(tmp, f">P1\n{VDOM}\n>P2\n{nt('A' * 90)}\n")
+        except SystemExit as e:
+            assert e.code == 1
+            assert not os.path.exists(f"{tmp}/overlay.json")
+            return
+    raise AssertionError("expected SystemExit on a parent without a CDR3 motif")
+
+
+def test_gene_names_do_not_carry_the_parent_id():
+    with tempfile.TemporaryDirectory() as tmp:
+        parents = annotate(tmp, f">p|1*01/x\n{VDOM}\n")
+        assert "|" not in open(f"{tmp}/v.fa").read() + open(f"{tmp}/j.fa").read()
+    assert list(parents) == ["p|1*01/x"], parents
 
 
 def assemble_whole_parent(tmp, assembling_feature, expect=None):
@@ -192,12 +288,12 @@ def assemble_whole_parent(tmp, assembling_feature, expect=None):
     main.cmd_split(SimpleNamespace(
         input=f"{tmp}/parents.fa", v_out=f"{tmp}/v.fa", j_out=f"{tmp}/j.fa",
         splits_out=f"{tmp}/splits.json", scheme=None))
-    genes = [{"name": "P1_Vgene", "anchorPoints": v_anchors()},
-             {"name": "P1_Jgene", "anchorPoints": j_anchors()}]
+    genes = [{"name": "g0_Vgene", "anchorPoints": v_anchors()},
+             {"name": "g0_Jgene", "anchorPoints": j_anchors()}]
     write(f"{tmp}/lib.json", json.dumps([{"genes": genes}]))
     main.cmd_assemble(SimpleNamespace(
         library=f"{tmp}/lib.json", splits=f"{tmp}/splits.json",
-        out=f"{tmp}/overlay.json", scheme=None, assembling_feature=assembling_feature,
+        out=f"{tmp}/overlay.json", report=None, scheme=None, assembling_feature=assembling_feature,
         expect_imputed=expect[0] if expect else None, expect_split=expect[1] if expect else None))
     return json.load(open(f"{tmp}/overlay.json"))["parents"]["P1"]["regions"]
 
